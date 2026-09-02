@@ -49,6 +49,10 @@ pub struct CoreHandles {
     pub automations: Option<Arc<AutomationManager>>,
     pub alerts: Option<Arc<crate::automations::alerts::AlertsLog>>,
     pub feed: Option<Arc<FeedState>>,
+    /// The process-wide usage cache (`usage/cache.rs`): every
+    /// `usage_snapshot` goes through it, so a renderer crash loop can't
+    /// turn the dashboard-open fetch into a timer (2026-09-01).
+    pub usage: Arc<crate::usage::UsageCache>,
     /// Injected into every spawned pane's env as `FLY_SOCKET_PATH` — the
     /// stable per-flavor hook-socket path (tmux-substrate KTD8). The U3 core
     /// stamps the path before the hook *server* exists there (U3.5 boots it);
@@ -402,11 +406,26 @@ pub fn build_registry(h: CoreHandles) -> CommandHandler {
             }
 
             // ---- usage --------------------------------------------------
-            // Blocks the connection thread for the fetch's own short timeout
-            // on the crate runtime (KTD5) — the dashboard-open one-shot
-            // (KTD-C), not a hot path.
+            // Blocks the connection thread for the fetch's own timeout on
+            // the crate runtime (KTD5) — the dashboard-open one-shot
+            // (KTD-C), not a hot path — via the shared cache, which serves
+            // a fresh-enough snapshot without a request and refuses to fetch
+            // inside a 429 backoff window. `fresh: true` (the panel's ↻)
+            // narrows the reuse window to a double-click's worth; nothing
+            // bypasses the backoff.
             "usage_snapshot" => {
-                to_ok(crate::usage::block_on(crate::usage::usage_snapshot())?)
+                #[derive(Deserialize, Default)]
+                struct A {
+                    #[serde(default)]
+                    fresh: bool,
+                }
+                let a: A = if args.is_null() { A::default() } else { parse(args)? };
+                let max_age = if a.fresh {
+                    crate::usage::cache::REFRESH_TTL
+                } else {
+                    crate::usage::cache::FRESH_TTL
+                };
+                to_ok(h.usage.get(crate::usage::REQUEST_TIMEOUT, max_age)?)
             }
 
             // ---- automations / feed (absent until the U3 full host) -----

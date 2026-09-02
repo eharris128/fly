@@ -7,6 +7,7 @@
     formatDuration,
     formatTaskCount,
     formatResetTime,
+    formatClock,
     usageLimitLabel,
     agentJumpTarget,
     firstRaised,
@@ -20,6 +21,7 @@
     polledAt,
     usage,
     usageError,
+    usageNote,
     usageLoading,
     automations,
     automationsDegraded,
@@ -44,6 +46,9 @@
     usage: UsageSnapshot | null;
     /** One-line reason the usage fetch failed (not signed in, offline, …). */
     usageError: string | null;
+    /** A calm one-liner when the fetch was deliberately skipped (a recovery
+     *  reload) — rendered in place of the gauges, not as an error. */
+    usageNote: string | null;
     usageLoading: boolean;
     /** Sorted, humanized automation rows (U10, R25). No selection or jump,
      *  unlike the agent rows. */
@@ -401,7 +406,7 @@
     {#if usageError}
       <p class="usage-msg error">{usageError}</p>
     {:else if usage == null}
-      <p class="usage-msg">{usageLoading ? "Loading…" : "—"}</p>
+      <p class="usage-msg">{usageLoading ? "Loading…" : (usageNote ?? "—")}</p>
     {:else if usage.limits.length === 0}
       <p class="usage-msg">No active plan limits.</p>
     {:else}
@@ -421,7 +426,14 @@
           </li>
         {/each}
       </ul>
-      <p class="usage-foot">Refreshed on open · from <code>/usage</code></p>
+      <p class="usage-foot">
+        {#if usage.stale && usage.backoffUntilMs != null}
+          Cached {formatClock(usage.fetchedAtMs, polledAt)} · rate limited, next try
+          {formatClock(usage.backoffUntilMs, polledAt)} · from <code>/usage</code>
+        {:else}
+          Refreshed on open · from <code>/usage</code>
+        {/if}
+      </p>
     {/if}
   </aside>
 </div>

@@ -66,4 +66,25 @@ function needsRecovery({ reason, loading }) {
   return !(reason === 'clean-exit' && loading);
 }
 
-module.exports = { ReloadBudget, canDeliver, closePlan, needsRecovery };
+/**
+ * The URL fragment a recovery reload carries (`src/lib/recovery.ts` reads
+ * it): the fresh mount then skips its automatic remote usage fetch — the
+ * one network call in the mount path, which a crash loop must not repeat
+ * (2026-09-01: 127 reloads rate-limited the usage endpoint). A first launch
+ * carries no fragment.
+ */
+const RECOVERED_FRAGMENT = 'recovered';
+
+/** `url` with the recovery fragment when `recovered`, verbatim otherwise. */
+function withRecoveredFragment(url, recovered) {
+  return recovered ? `${url}#${RECOVERED_FRAGMENT}` : url;
+}
+
+module.exports = {
+  ReloadBudget,
+  canDeliver,
+  closePlan,
+  needsRecovery,
+  RECOVERED_FRAGMENT,
+  withRecoveredFragment,
+};

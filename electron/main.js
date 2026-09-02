@@ -16,6 +16,8 @@ const {
   canDeliver,
   closePlan,
   needsRecovery,
+  RECOVERED_FRAGMENT,
+  withRecoveredFragment,
 } = require('./recovery');
 
 // ---- flavor isolation (proposal KTD5) --------------------------------------
@@ -355,7 +357,9 @@ app.whenReady().then(async () => {
     if (!needsRecovery({ reason: details.reason, loading: wc.isLoading() })) return;
     if (reloads.note(Date.now())) {
       console.error('[shell] reloading the frontend (core and panes untouched)');
-      loadFrontend().catch((err) => console.error(`[shell] reload failed: ${err}`));
+      loadFrontend({ recovered: true }).catch((err) =>
+        console.error(`[shell] reload failed: ${err}`)
+      );
     } else {
       console.error(
         `[shell] renderer died ${reloads.max}× within ${reloads.windowMs / 1000}s — showing the crash page`
@@ -391,7 +395,9 @@ app.whenReady().then(async () => {
     reloads.reset();
     reloads.note(Date.now());
     console.error('[shell] manual reload from the crash page');
-    loadFrontend().catch((err) => console.error(`[shell] reload failed: ${err}`));
+    loadFrontend({ recovered: true }).catch((err) =>
+      console.error(`[shell] reload failed: ${err}`)
+    );
   });
 
   await loadFrontend();
@@ -402,13 +408,16 @@ app.whenReady().then(async () => {
 // FLY_SHELL_URL points at the Vite dev server; otherwise a built ../dist is
 // loaded straight from the tree; with neither, an inert "no frontend build"
 // page says what to do. Also the renderer-crash reload path — the same
-// load, so recovery can never diverge from first launch.
-function loadFrontend() {
+// load, so recovery can never diverge from first launch, except for the
+// `#recovered` fragment (`RECOVERED_FRAGMENT`) a recovery load carries so the
+// fresh mount skips its automatic remote usage fetch.
+function loadFrontend({ recovered = false } = {}) {
   const url = process.env.FLY_SHELL_URL;
-  if (url) return win.loadURL(url);
-  if (app.isPackaged) return win.loadFile('frontend/index.html');
+  if (url) return win.loadURL(withRecoveredFragment(url, recovered));
+  const opts = recovered ? { hash: RECOVERED_FRAGMENT } : {};
+  if (app.isPackaged) return win.loadFile('frontend/index.html', opts);
   const built = path.join(__dirname, '..', 'dist', 'index.html');
-  if (fs.existsSync(built)) return win.loadFile(built);
+  if (fs.existsSync(built)) return win.loadFile(built, opts);
   return win.loadFile('no-frontend.html');
 }
 

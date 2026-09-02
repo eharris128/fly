@@ -235,10 +235,23 @@ Plan:
 - `usage/` — live plan-usage snapshot for the dashboard: reproduces Claude Code's
   `/usage` gauges via `GET /api/oauth/usage` (read-only OAuth bearer from
   `~/.claude/.credentials.json`), fetched on dashboard open only (KTD-C), never
-  on a timer. `usage/gate.rs` is the automations **usage gate** (usage-limit-
-  deferral plan): the pure at-limit predicate plus a short-timeout, TTL-cached
-  blocking fetch over the same request core — consulted by the sweep only when
-  an agent-mode claim is possible, so KTD-C's no-timer rule still holds.
+  on a timer. **Every fetch in the process goes through `usage/cache.rs`**
+  (`UsageCache`, one instance on `Backend`/`CoreHandles`): a 60 s fresh TTL,
+  in-flight dedupe (lock held across the fetch), a brief error TTL, and a
+  **429 backoff** (`Retry-After` if sent, else 5 min doubling to 1 h) whose
+  stamp persists to `<data dir>/usage-backoff.json` so a core crash loop
+  inherits it. Inside a window the last good snapshot is served `stale` with
+  `backoffUntilMs`; nothing bypasses it (`usage_snapshot {fresh:true}`, the
+  panel's ↻, only narrows the reuse window). Why: the 2026-09-01 renderer
+  crash loop mounted to the dashboard 127 times and turned "on open" into a
+  timer. The shell also marks a recovery reload with a `#recovered` URL
+  fragment (`electron/recovery.js` ↔ `src/lib/recovery.ts`) and the mount
+  skips its first automatic fetch. `usage/gate.rs` is the automations
+  **usage gate** (usage-limit-deferral plan): the pure at-limit predicate
+  plus a short-timeout blocking read through the shared cache (with its own
+  60 s outcome cache, since it also holds *failures*) — consulted by the sweep
+  only when an agent-mode claim is possible, so KTD-C's no-timer rule still
+  holds.
 - `feed/` — the loopback HTTP surface for an external local consumer
   (feat-agent-state-local-feed + feed-agent-reply-io + feed-pending-question +
   feed-conversation-tail + feed-question-screen-fallback + hook-ask-channel +

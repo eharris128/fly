@@ -354,7 +354,18 @@ export function formatResetTime(
   const resetMs = Date.parse(resetsAt);
   if (Number.isNaN(resetMs)) return null;
   const tz = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const reset = new Date(resetMs);
+  return `Resets ${formatClock(resetMs, nowMs, tz)} (${tz})`;
+}
+
+/**
+ * The clock half of `formatResetTime`, reused by the usage panel's cached /
+ * rate-limited footer: `"7:50am"` for an instant later the same local day,
+ * `"Jul 3, 8am"` on another day (the hour drops `:00`; no zone suffix).
+ * Pure (`nowMs` + `timeZone` injected).
+ */
+export function formatClock(ms: number, nowMs: number, timeZone?: string): string {
+  const tz = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const at = new Date(ms);
 
   // Time: "7:50am" / "8am" (drop :00), lowercase meridiem, no space — as /usage.
   const timeParts = new Intl.DateTimeFormat("en-US", {
@@ -362,14 +373,14 @@ export function formatResetTime(
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-  }).formatToParts(reset);
+  }).formatToParts(at);
   const part = (t: string) => timeParts.find((p) => p.type === t)?.value ?? "";
   const hour = part("hour");
   const minute = part("minute");
   const meridiem = part("dayPeriod").toLowerCase();
   const time = minute === "00" ? `${hour}${meridiem}` : `${hour}:${minute}${meridiem}`;
 
-  // Date prefix only when the reset is on a different local calendar day.
+  // Date prefix only when the instant is on a different local calendar day.
   const dayKey = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     year: "numeric",
@@ -377,9 +388,9 @@ export function formatResetTime(
     day: "numeric",
   });
   const datePrefix =
-    dayKey.format(reset) === dayKey.format(new Date(nowMs))
+    dayKey.format(at) === dayKey.format(new Date(nowMs))
       ? ""
-      : `${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(reset)}, `;
+      : `${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(at)}, `;
 
-  return `Resets ${datePrefix}${time} (${tz})`;
+  return `${datePrefix}${time}`;
 }

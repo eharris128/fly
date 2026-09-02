@@ -116,6 +116,7 @@ pub fn run(args: &[String]) -> i32 {
         automations: Some(Arc::clone(&backend.automations)),
         alerts: Some(Arc::clone(&backend.alerts)),
         feed: Some(Arc::clone(&backend.feed_state)),
+        usage: Arc::clone(&backend.usage),
         hook_socket_path: backend.hook_server.socket_path().to_path_buf(),
         launch_mode,
         events,

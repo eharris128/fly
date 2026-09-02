@@ -11,6 +11,7 @@ import {
   firstRaised,
   usageLimitLabel,
   formatResetTime,
+  formatClock,
 } from "./home";
 import type { Tab, Workspace } from "./workspaces";
 import type { Node } from "./layout";
@@ -573,5 +574,10 @@ describe("formatResetTime", () => {
   it("returns null for a null or unparseable timestamp", () => {
     expect(formatResetTime(null, now, tz)).toBeNull();
     expect(formatResetTime("not a date", now, tz)).toBeNull();
+  });
+
+  it("formatClock is the same clock without the 'Resets' framing or zone", () => {
+    expect(formatClock(Date.parse("2026-06-30T12:50:00Z"), now, tz)).toBe("7:50am");
+    expect(formatClock(Date.parse("2026-07-03T13:00:00Z"), now, tz)).toBe("Jul 3, 8am");
   });
 });

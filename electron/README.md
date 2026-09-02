@@ -74,7 +74,11 @@ The 2026-08-22 incident: under memory pressure (swap full) the Chromium
 Now:
 
 - **Reload, re-attach.** `render-process-gone` reloads the frontend (same
-  load path as first launch). The core is untouched; on mount every restored
+  load path as first launch, plus a `#recovered` URL fragment so the mount
+  skips its one remote call, the dashboard's usage fetch — a 2026-09-01
+  crash loop of 127 reloads rate-limited that endpoint; the core's usage
+  cache is the main guard, this is belt-and-braces). The core is untouched;
+  on mount every restored
   leaf first asks `adopt_live_pane` and re-attaches to the pane the core
   still owns — same pane id, token, attention registration — sizing its
   xterm to the pane's grid and painting the pane's 64 KiB output tail. Only

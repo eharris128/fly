@@ -57,6 +57,9 @@ pub struct Backend {
     pub sweep: automations::SweepHandle,
     pub feed_state: Arc<feed::FeedState>,
     pub feed_server: Option<feed::FeedServer>,
+    /// The process-wide usage cache (fresh TTL + persisted 429 backoff) —
+    /// the dashboard command and the automations gate both go through it.
+    pub usage: Arc<usage::UsageCache>,
 }
 
 impl Backend {
@@ -327,8 +330,12 @@ pub fn build_backend(seams: BackendSeams) -> Result<Backend, String> {
             .and_then(|id| pty_for_alive.lifecycle(PaneId(id)))
             .is_some_and(|s| s.is_live())
     }));
-    // Usage-limit-deferral U4: the plan-usage gate (fail-open, KTD3).
-    let usage_gate = Arc::new(usage::gate::OauthUsageGate::new());
+    // Usage-limit-deferral U4: the plan-usage gate (fail-open, KTD3), behind
+    // the one usage cache whose backoff stamp persists under the data dir.
+    let usage_cache = Arc::new(usage::UsageCache::new(Some(
+        session::data_dir().join("usage-backoff.json"),
+    )));
+    let usage_gate = Arc::new(usage::gate::OauthUsageGate::new(Arc::clone(&usage_cache)));
     automations_mgr.set_usage_gate(Arc::new(move |now_ms: u64| usage_gate.defer_floor(now_ms)));
 
     // ---- the hook dispatch (the attention pipeline's step 4/5) --------------
@@ -658,6 +665,7 @@ pub fn build_backend(seams: BackendSeams) -> Result<Backend, String> {
         sweep,
         feed_state,
         feed_server,
+        usage: usage_cache,
     })
 }
 

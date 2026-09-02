@@ -743,20 +743,34 @@ export interface UsageLimit {
 }
 
 /**
- * The live plan-usage snapshot for the dashboard (mirrors Rust `UsageSnapshot`):
- * the gauges behind `/usage`, fetched from Claude Code's own
- * `GET /api/oauth/usage` with the stored subscription OAuth token. `plan` is the
- * subscription tier. Fetched on dashboard open only — the command rejects (a
- * one-line `Err`) when not signed in or the endpoint is unreachable.
+ * The live plan-usage snapshot for the dashboard (mirrors Rust
+ * `usage::Served`, a `UsageSnapshot` flattened with its provenance): the
+ * gauges behind `/usage`, fetched from Claude Code's own `GET /api/oauth/usage`
+ * with the stored subscription OAuth token. `plan` is the subscription tier.
+ * Fetched on dashboard open only, through the core's usage cache — a snapshot
+ * younger than a minute is served without a request, and inside a rate-limit
+ * backoff the last good one comes back `stale` with `backoffUntilMs` set. The
+ * command rejects (a one-line `Err`) when not signed in, the endpoint is
+ * unreachable, or a backoff is open with nothing cached.
  */
 export interface UsageSnapshot {
   limits: UsageLimit[];
   plan: string | null;
+  /** Unix ms when the data actually came off the wire. */
+  fetchedAtMs: number;
+  /** Served past its reuse window because a 429 backoff is open. */
+  stale: boolean;
+  /** End of the open backoff window (unix ms), when one is open. */
+  backoffUntilMs: number | null;
 }
 
-/** Fetch the live `/usage` gauges for the dashboard usage panel. */
-export function usageSnapshot(): Promise<UsageSnapshot> {
-  return invoke<UsageSnapshot>("usage_snapshot");
+/**
+ * Fetch the live `/usage` gauges for the dashboard usage panel. `fresh` (the
+ * panel's ↻) narrows the cache's reuse window to a double-click's worth; it
+ * never bypasses an open backoff.
+ */
+export function usageSnapshot(opts: { fresh?: boolean } = {}): Promise<UsageSnapshot> {
+  return invoke<UsageSnapshot>("usage_snapshot", opts.fresh ? { fresh: true } : undefined);
 }
 
 /**

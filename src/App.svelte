@@ -3,6 +3,7 @@
   import Terminal from "./lib/Terminal.svelte";
   import { listen, onWindowCloseRequested, destroyWindow } from "./lib/transport";
   import ControlBar from "./lib/ControlBar.svelte";
+  import { isRecoveredMount } from "./lib/recovery";
   import Sidebar from "./lib/Sidebar.svelte";
   import HotkeyMenu from "./lib/HotkeyMenu.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
@@ -308,10 +309,17 @@
   // Live `/usage` gauges for the dashboard's right-hand panel. Unlike the agent
   // poll, this is fetched once each time the dashboard opens (not on a timer):
   // it hits Claude Code's own `/api/oauth/usage`, so it stays well under any
-  // rate limit. `usageError` carries the one-line failure reason to display.
+  // rate limit. `usageError` carries the one-line failure reason to display;
+  // `usageNote` a calm one (the fetch was skipped, not failed).
   let usage = $state<UsageSnapshot | null>(null);
   let usageError = $state<string | null>(null);
+  let usageNote = $state<string | null>(null);
   let usageLoading = $state(false);
+  // A recovery reload (the shell re-mounting after a renderer crash) skips the
+  // first automatic usage fetch: a crash loop mounts to the dashboard every
+  // time, and that fetch is the one remote call in the mount path
+  // (2026-09-01 incident). One-shot — the next open, or ↻, fetches as usual.
+  let skipUsageFetchOnce = isRecoveredMount(window.location.hash);
   // Automations dashboard rows (U10, R25): fetched on dashboard open and
   // refetched on `automation://changed`. Rows are already sorted + humanized by
   // the pure `automationsToRows`; `automationsDegraded`/`automationsCorruptBak`
@@ -1765,11 +1773,14 @@
   }
   // Fetch the live `/usage` gauges once per dashboard open (no timer): this
   // effect re-runs only when `homeViewOpen` flips, so reopening re-fetches while
-  // an open dashboard never re-polls a remote endpoint.
-  async function refreshUsage() {
+  // an open dashboard never re-polls a remote endpoint. The core's cache sits
+  // behind the command (a minute's reuse, in-flight dedupe, persisted 429
+  // backoff), so even a reopen burst is one request; `fresh` is the ↻ button.
+  async function refreshUsage(fresh = false) {
     usageLoading = true;
+    usageNote = null;
     try {
-      usage = await usageSnapshot();
+      usage = await usageSnapshot({ fresh });
       usageError = null;
     } catch (e) {
       usageError = String(e);
@@ -1780,6 +1791,11 @@
   }
   $effect(() => {
     if (!homeViewOpen) return;
+    if (skipUsageFetchOnce) {
+      skipUsageFetchOnce = false;
+      usageNote = "Not refreshed after a reload · ↻ to fetch";
+      return;
+    }
     void refreshUsage();
   });
   // Fetch the automations list + store health for the dashboard panel (U10).
@@ -2637,6 +2653,7 @@
         polledAt={agentsPolledAt}
         usage={usage}
         usageError={usageError}
+        usageNote={usageNote}
         usageLoading={usageLoading}
         automations={automationRows}
         automationsDegraded={automationsDegraded}
@@ -2646,7 +2663,7 @@
         onPickup={(row) => void handleMonitorPickup(row)}
         onDeleteAutomation={requestDeleteAutomation}
         onDismissPickupFallback={() => (pickupFallback = null)}
-        onRefresh={() => void refreshUsage()}
+        onRefresh={() => void refreshUsage(true)}
         onJump={jumpFromHome}
         onClose={toggleHome}
         peerOptInByLeaf={peerOptInByLeaf}

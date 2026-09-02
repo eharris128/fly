@@ -20,14 +20,20 @@
 //! optional / `#[serde(default)]`) and a shape change degrades to an empty or
 //! partial panel, never a crash. It can change without notice on a CLI update.
 //! The dashboard fetches it on open only (KTD-C), never on a timer, to stay well
-//! under any rate limit.
+//! under any rate limit — and every fetch in the process goes through
+//! [`cache::UsageCache`] (fresh TTL, in-flight dedupe, persisted 429 backoff),
+//! because a renderer crash loop once turned "on open" into a timer
+//! (2026-09-01; see the cache module doc).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod cache;
 pub mod gate;
+
+pub use cache::{FetchError, Served, UsageCache};
 
 /// The endpoint behind `/usage`'s gauges.
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -40,7 +46,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// though the endpoint is fine. Fetched on open only (KTD-C), so a generous
 /// budget just means a longer "Loading…" spinner on a genuinely dead network,
 /// which beats a transient error flash.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `<claude config dir>/.credentials.json`. Honors `CLAUDE_CONFIG_DIR` (Claude's
 /// own config-dir override) when set, else `$HOME/.claude` — mirroring
@@ -182,21 +188,14 @@ fn snapshot_from_json(body: &str, plan: Option<String>) -> Result<UsageSnapshot,
     Ok(UsageSnapshot { limits, plan })
 }
 
-/// Fetch the live plan-usage snapshot (the data behind `/usage`'s gauges).
-///
-/// Returns `Err(message)` for any failure — not signed in, network error,
-/// non-2xx, unparseable — so the dashboard shows a one-line reason instead of a
-/// blank panel. Called on dashboard open only (KTD-C), never on a timer.
-pub async fn usage_snapshot() -> Result<UsageSnapshot, String> {
-    fetch_snapshot(REQUEST_TIMEOUT).await
-}
-
-/// The shared request core behind [`usage_snapshot`] (dashboard, 30s budget)
+/// The shared request core behind [`UsageCache`] (dashboard, 30s budget)
 /// and the automations usage gate ([`gate`], short budget — usage-limit-
 /// deferral plan, KTD5). One code path so the two callers can't drift on
-/// credentials, headers, or parse.
-pub(crate) async fn fetch_snapshot(timeout: Duration) -> Result<UsageSnapshot, String> {
-    let oauth = read_oauth()?;
+/// credentials, headers, or parse. Never call this directly from a command
+/// or the sweep — go through the cache, which is what keeps the process
+/// under the endpoint's rate limit.
+pub(crate) async fn fetch_snapshot(timeout: Duration) -> Result<UsageSnapshot, FetchError> {
+    let oauth = read_oauth().map_err(FetchError::Other)?;
     let plan = oauth.subscription_type.clone();
     let token = oauth.access_token.unwrap_or_default();
 
@@ -204,7 +203,7 @@ pub(crate) async fn fetch_snapshot(timeout: Duration) -> Result<UsageSnapshot, S
         .timeout(timeout)
         .user_agent(concat!("fly/", env!("CARGO_PKG_VERSION"), " (usage-panel)"))
         .build()
-        .map_err(|e| format!("couldn't build HTTP client: {e}"))?;
+        .map_err(|e| FetchError::Other(format!("couldn't build HTTP client: {e}")))?;
 
     let resp = client
         .get(USAGE_URL)
@@ -213,22 +212,36 @@ pub(crate) async fn fetch_snapshot(timeout: Duration) -> Result<UsageSnapshot, S
         .header("anthropic-version", ANTHROPIC_VERSION)
         .send()
         .await
-        .map_err(|e| format!("usage request failed: {e}"))?;
+        .map_err(|e| FetchError::Other(format!("usage request failed: {e}")))?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(match status.as_u16() {
-            401 | 403 => "Claude sign-in expired — run /login in a pane".into(),
-            429 => "rate limited fetching usage — try again shortly".into(),
-            s => format!("usage endpoint returned HTTP {s}"),
+            401 | 403 => FetchError::Other("Claude sign-in expired — run /login in a pane".into()),
+            429 => FetchError::RateLimited {
+                retry_after: retry_after_secs(
+                    resp.headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                ),
+            },
+            s => FetchError::Other(format!("usage endpoint returned HTTP {s}")),
         });
     }
 
     let body = resp
         .text()
         .await
-        .map_err(|e| format!("couldn't read usage response: {e}"))?;
-    snapshot_from_json(&body, plan)
+        .map_err(|e| FetchError::Other(format!("couldn't read usage response: {e}")))?;
+    snapshot_from_json(&body, plan).map_err(FetchError::Other)
+}
+
+/// `Retry-After` in its delay-seconds form (a 200 carries no rate-limit
+/// headers at all — checked 2026-09-02 — and whether a 429 does is unknown,
+/// so this is best-effort). The HTTP-date form is ignored: the cache's own
+/// exponential backoff covers it.
+fn retry_after_secs(header: Option<&str>) -> Option<Duration> {
+    header?.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
 /// The crate's one async runtime (2026-08-27-001 KTD5): lazily built, owned
@@ -309,6 +322,15 @@ mod tests {
     #[test]
     fn malformed_json_is_a_clean_error() {
         assert!(snapshot_from_json("not json", None).is_err());
+    }
+
+    #[test]
+    fn retry_after_parses_only_the_seconds_form() {
+        assert_eq!(retry_after_secs(Some("30")), Some(Duration::from_secs(30)));
+        assert_eq!(retry_after_secs(Some(" 7 ")), Some(Duration::from_secs(7)));
+        assert_eq!(retry_after_secs(Some("Wed, 02 Sep 2026 04:12:59 GMT")), None);
+        assert_eq!(retry_after_secs(Some("-1")), None);
+        assert_eq!(retry_after_secs(None), None);
     }
 
     #[test]

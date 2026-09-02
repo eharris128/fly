@@ -1,7 +1,14 @@
 // The pure half of renderer-crash recovery (recovery.js). main.js wires these
 // to Electron's events; the decisions themselves are pinned here.
 import { describe, it, expect } from "vitest";
-import { ReloadBudget, canDeliver, closePlan, needsRecovery } from "./recovery.js";
+import {
+  ReloadBudget,
+  canDeliver,
+  closePlan,
+  needsRecovery,
+  RECOVERED_FRAGMENT,
+  withRecoveredFragment,
+} from "./recovery.js";
 
 describe("ReloadBudget", () => {
   it("allows up to max reloads inside the window, then refuses", () => {
@@ -69,5 +76,19 @@ describe("needsRecovery", () => {
   });
   it("leaves a navigation process swap alone", () => {
     expect(needsRecovery({ reason: "clean-exit", loading: true })).toBe(false);
+  });
+});
+
+describe("withRecoveredFragment", () => {
+  it("marks only a recovery load", () => {
+    expect(withRecoveredFragment("http://localhost:1420", true)).toBe(
+      "http://localhost:1420#recovered",
+    );
+    expect(withRecoveredFragment("http://localhost:1420", false)).toBe(
+      "http://localhost:1420",
+    );
+  });
+  it("uses the fragment the frontend reads", () => {
+    expect(RECOVERED_FRAGMENT).toBe("recovered");
   });
 });

@@ -15,16 +15,18 @@
 //! [`OauthUsageGate`] is the impure shell the sweep injects (as an
 //! [`crate::automations::UsageGate`] closure, wired in `lib.rs`): a blocking
 //! short-timeout fetch through the module's shared request core
-//! ([`super::fetch_snapshot`], KTD5 — one code path with the dashboard, so
+//! ([`super::fetch_snapshot`] behind the shared [`UsageCache`], KTD5 — one
+//! code path with the dashboard, so
 //! auth/headers/parse can't drift) plus a small TTL cache. It fetches only
 //! when consulted, and the sweep consults it only on a tick that could
 //! actually claim an agent-mode occurrence — so KTD-C of the dashboard plan
 //! ("never on a timer") still holds subsystem-wide.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{fetch_snapshot, UsageSnapshot};
+use super::cache::{UsageCache, FRESH_TTL};
+use super::UsageSnapshot;
 use crate::session::transcript::iso8601_to_ms;
 
 /// Round-trip budget for a gate fetch. Deliberately far tighter than the
@@ -79,18 +81,26 @@ pub fn defer_floor_ms(snap: &UsageSnapshot, now_ms: u64) -> Option<u64> {
         .max()
 }
 
-/// The impure shell: shared request core + TTL cache. Blocking by design —
-/// the sweep is a plain thread in a deliberately non-async crate, so the
-/// async core runs to completion on the crate's lazily-built runtime
-/// (`usage::block_on`, 2026-08-27-001 KTD5).
+/// The impure shell: the process-wide [`UsageCache`] (fresh TTL, in-flight
+/// dedupe, persisted 429 backoff — shared with the dashboard command) plus
+/// this gate's own outcome cache. Blocking by design — the sweep is a plain
+/// thread in a deliberately non-async crate, so the fetch runs to completion
+/// on the crate's lazily-built runtime (`usage::block_on`, 2026-08-27-001
+/// KTD5) inside the shared cache.
 pub struct OauthUsageGate {
-    /// Last fetch outcome (`None` = it failed) and when it landed.
+    shared: Arc<UsageCache>,
+    /// Last outcome (`None` = the fetch failed) and when it landed. Kept
+    /// beside the shared cache because this one also holds *failures* for
+    /// the full TTL (the shared cache re-serves a failure only briefly, so a
+    /// human's ↻ can retry), and a sweep that consults every 10 s must not
+    /// re-probe a dead endpoint on each tick.
     cache: Mutex<Option<(Instant, Option<UsageSnapshot>)>>,
 }
 
 impl OauthUsageGate {
-    pub fn new() -> Self {
+    pub fn new(shared: Arc<UsageCache>) -> Self {
         Self {
+            shared,
             cache: Mutex::new(None),
         }
     }
@@ -114,15 +124,12 @@ impl OauthUsageGate {
                 return snap.clone();
             }
         }
-        let fetched = super::block_on(fetch_snapshot(GATE_TIMEOUT)).ok();
+        // A stale (backoff-window) snapshot is fine to gate on: the pure
+        // predicate already discards a reset that has passed, so old data
+        // can only ever defer *less*, never past a real reset.
+        let fetched = self.shared.get(GATE_TIMEOUT, FRESH_TTL).ok().map(|s| s.snapshot);
         *cache = Some((Instant::now(), fetched.clone()));
         fetched
-    }
-}
-
-impl Default for OauthUsageGate {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
