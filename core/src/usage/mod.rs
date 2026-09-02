@@ -25,15 +25,19 @@
 //! because a renderer crash loop once turned "on open" into a timer
 //! (2026-09-01; see the cache module doc).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod accounts;
 pub mod cache;
 pub mod gate;
+pub mod wire;
 
-pub use cache::{FetchError, Served, UsageCache};
+pub use accounts::{Account, AccountId};
+pub use cache::{FetchError, Served, UsageCache, UsageCaches, UsageError, UsageErrorKind};
+pub use wire::AccountUsage;
 
 /// The endpoint behind `/usage`'s gauges.
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -48,14 +52,12 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// which beats a transient error flash.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `<claude config dir>/.credentials.json`. Honors `CLAUDE_CONFIG_DIR` (Claude's
-/// own config-dir override) when set, else `$HOME/.claude` — mirroring
-/// [`crate::session::transcript`]. `None` when neither resolves.
+/// The **primary** login's `<config dir>/.credentials.json`. Honors
+/// `CLAUDE_CONFIG_DIR` (Claude's own config-dir override) when set, else
+/// `$HOME/.claude` — mirroring [`crate::session::transcript`]
+/// ([`accounts::primary_dir`]). `None` when neither resolves.
 fn credentials_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        return Some(PathBuf::from(dir).join(".credentials.json"));
-    }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude/.credentials.json"))
+    accounts::primary_dir().map(|d| d.join(".credentials.json"))
 }
 
 /// The subscription OAuth block in `~/.claude/.credentials.json`.
@@ -65,35 +67,57 @@ struct Credentials {
     oauth: Option<OAuthCreds>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct OAuthCreds {
     #[serde(rename = "accessToken")]
     access_token: Option<String>,
     #[serde(rename = "subscriptionType")]
     subscription_type: Option<String>,
+    /// Unix ms the access token expires (Claude Code refreshes the file
+    /// while a session under that dir runs — ~8 h lifetime observed).
+    #[serde(rename = "expiresAt")]
+    expires_at: Option<u64>,
 }
 
-/// Parse the credentials JSON into the OAuth block (pure — tested without disk).
-/// Errors are user-facing one-liners the dashboard renders verbatim.
-fn oauth_from_json(body: &str) -> Result<OAuthCreds, String> {
-    let creds: Credentials =
-        serde_json::from_str(body).map_err(|e| format!("can't parse Claude credentials: {e}"))?;
+/// Parse the credentials JSON into the OAuth block and check it locally
+/// (pure — tested without disk). A profile that is not a claude.ai login
+/// (no `claudeAiOauth` — API key, Bedrock, Vertex) is
+/// [`FetchError::NotOauth`] (multi-account R10), never an error that hides
+/// another account; an access token past `expiresAt` is
+/// [`FetchError::TokenExpired`] (R4) **without a request** — no 401
+/// round-trip, and the caller can name the fix.
+fn oauth_from_json(body: &str, now_ms: u64) -> Result<OAuthCreds, FetchError> {
+    let creds: Credentials = serde_json::from_str(body)
+        .map_err(|e| FetchError::Other(format!("can't parse Claude credentials: {e}")))?;
     let oauth = creds
         .oauth
-        .ok_or("not signed in to a Claude subscription (no claudeAiOauth)")?;
+        .ok_or_else(|| FetchError::NotOauth("not a claude.ai login (no claudeAiOauth)".into()))?;
     if oauth.access_token.as_deref().unwrap_or("").is_empty() {
-        return Err("no OAuth token found — run /login in a Claude Code pane".into());
+        return Err(FetchError::NotOauth("no OAuth token in this profile".into()));
+    }
+    if let Some(exp) = oauth.expires_at {
+        if exp <= now_ms {
+            return Err(FetchError::TokenExpired { expired_at_ms: exp });
+        }
     }
     Ok(oauth)
 }
 
-/// Read + parse the stored OAuth credentials (the one IO step before the fetch).
-fn read_oauth() -> Result<OAuthCreds, String> {
-    let path = credentials_path()
-        .ok_or("no HOME or CLAUDE_CONFIG_DIR set to locate Claude credentials")?;
-    let body = std::fs::read_to_string(&path)
-        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    oauth_from_json(&body)
+/// Read + parse + locally check one login's credentials file (the one IO
+/// step before the fetch). A missing file is [`FetchError::NotOauth`]: the
+/// dir holds no claude.ai login (R10).
+fn read_oauth_at(path: &Path, now_ms: u64) -> Result<OAuthCreds, FetchError> {
+    let body = match std::fs::read_to_string(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(FetchError::NotOauth(format!(
+                "no claude.ai login in {} (no .credentials.json)",
+                path.parent().unwrap_or(path).display()
+            )))
+        }
+        Err(e) => return Err(FetchError::Other(format!("can't read {}: {e}", path.display()))),
+    };
+    oauth_from_json(&body, now_ms)
 }
 
 // ---- wire shapes (defensive: every field optional / defaulted) -------------
@@ -195,7 +219,20 @@ fn snapshot_from_json(body: &str, plan: Option<String>) -> Result<UsageSnapshot,
 /// or the sweep — go through the cache, which is what keeps the process
 /// under the endpoint's rate limit.
 pub(crate) async fn fetch_snapshot(timeout: Duration) -> Result<UsageSnapshot, FetchError> {
-    let oauth = read_oauth().map_err(FetchError::Other)?;
+    let path = credentials_path().ok_or_else(|| {
+        FetchError::Other("no HOME or CLAUDE_CONFIG_DIR set to locate Claude credentials".into())
+    })?;
+    fetch_snapshot_at(&path, timeout).await
+}
+
+/// The same request against an explicit credentials file — one login among
+/// several (multi-account-usage-gauges U2). The primary path above is this
+/// with the process-resolved file.
+pub(crate) async fn fetch_snapshot_at(
+    creds_path: &Path,
+    timeout: Duration,
+) -> Result<UsageSnapshot, FetchError> {
+    let oauth = read_oauth_at(creds_path, cache::unix_ms())?;
     let plan = oauth.subscription_type.clone();
     let token = oauth.access_token.unwrap_or_default();
 
@@ -334,9 +371,40 @@ mod tests {
     }
 
     #[test]
-    fn oauth_requires_a_nonempty_token() {
-        assert!(oauth_from_json(r#"{"claudeAiOauth":{"accessToken":"abc","subscriptionType":"max"}}"#).is_ok());
-        assert!(oauth_from_json(r#"{"claudeAiOauth":{"accessToken":""}}"#).is_err());
-        assert!(oauth_from_json(r#"{"other":1}"#).is_err());
+    fn oauth_requires_a_nonempty_token_and_classifies_non_logins() {
+        let now = 1_000_000;
+        assert!(oauth_from_json(r#"{"claudeAiOauth":{"accessToken":"abc","subscriptionType":"max"}}"#, now).is_ok());
+        assert!(matches!(
+            oauth_from_json(r#"{"claudeAiOauth":{"accessToken":""}}"#, now),
+            Err(FetchError::NotOauth(_))
+        ));
+        assert!(matches!(oauth_from_json(r#"{"other":1}"#, now), Err(FetchError::NotOauth(_))));
+        assert!(matches!(oauth_from_json("nope", now), Err(FetchError::Other(_))));
+    }
+
+    #[test]
+    fn an_expired_access_token_is_reported_locally() {
+        // R4: past `expiresAt` ⇒ TokenExpired before any request; a future
+        // one (or none — an older file shape) passes through.
+        let body = |exp: u64| {
+            format!(r#"{{"claudeAiOauth":{{"accessToken":"abc","expiresAt":{exp}}}}}"#)
+        };
+        assert!(matches!(
+            oauth_from_json(&body(999), 1_000),
+            Err(FetchError::TokenExpired { expired_at_ms: 999 })
+        ));
+        assert!(matches!(
+            oauth_from_json(&body(1_000), 1_000),
+            Err(FetchError::TokenExpired { .. })
+        ));
+        assert!(oauth_from_json(&body(1_001), 1_000).is_ok());
+        assert!(oauth_from_json(r#"{"claudeAiOauth":{"accessToken":"abc"}}"#, 1_000).is_ok());
+    }
+
+    #[test]
+    fn a_missing_credentials_file_is_not_a_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = read_oauth_at(&tmp.path().join(".credentials.json"), 0).unwrap_err();
+        assert!(matches!(e, FetchError::NotOauth(_)), "{e:?}");
     }
 }

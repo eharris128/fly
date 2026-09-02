@@ -246,12 +246,26 @@ Plan:
   crash loop mounted to the dashboard 127 times and turned "on open" into a
   timer. The shell also marks a recovery reload with a `#recovered` URL
   fragment (`electron/recovery.js` ↔ `src/lib/recovery.ts`) and the mount
-  skips its first automatic fetch. `usage/gate.rs` is the automations
-  **usage gate** (usage-limit-deferral plan): the pure at-limit predicate
-  plus a short-timeout blocking read through the shared cache (with its own
-  60 s outcome cache, since it also holds *failures*) — consulted by the sweep
-  only when an agent-mode claim is possible, so KTD-C's no-timer rule still
-  holds.
+  skips its first automatic fetch. **Multi-account gauges**
+  (`docs/plans/2026-09-02-001-…`): `config.usage.accounts` lists extra Claude
+  **config dirs** (the universal unit behind any second login — a
+  `CLAUDE_CONFIG_DIR` wrapper, a switched `$HOME`; stored unexpanded, the
+  `dropDir` rule); `usage/accounts.rs` resolves them purely (primary implicit
+  and first, canonical dedupe, label = config → `.claude.json` org name →
+  dir basename, collisions disambiguated, never email), `usage/cache.rs`'s
+  `UsageCaches` keeps one cache + backoff file per account
+  (`usage-backoff.<id>.json`; the primary's file name unchanged) and fans the
+  `usage_snapshots` command out concurrently; an expired on-disk token
+  (`expiresAt`) or a non-claude.ai profile (no `claudeAiOauth`) is a **local**
+  calm verdict (`UsageErrorKind::{Expired,NotOauth}`) with no request sent —
+  fly never refreshes a token and never writes under any Claude dir. Nothing
+  identity-bearing sees an extra account: launches, pane env, and
+  `usage/gate.rs` bind to `UsageCaches::primary()`. The gate is the
+  automations **usage gate** (usage-limit-deferral plan): the pure at-limit
+  predicate plus a short-timeout blocking read through the primary's cache
+  (with its own 60 s outcome cache, since it also holds *failures*) —
+  consulted by the sweep only when an agent-mode claim is possible, so
+  KTD-C's no-timer rule still holds.
 - `feed/` — the loopback HTTP surface for an external local consumer
   (feat-agent-state-local-feed + feed-agent-reply-io + feed-pending-question +
   feed-conversation-tail + feed-question-screen-fallback + hook-ask-channel +
@@ -446,8 +460,9 @@ Plan:
   holds: `leaderKey`, `attentionDebounceMs` (400), `nudgeIdleMs`,
   `notificationCoalesceThreshold`, `oscBelFallback`, `scrollbackLines`
   (10k), `saveScrollback`, `showNotificationsIcon`,
-  `notificationsMutedDefault`, `notificationSound`, `reasonEffects`, and
-  `feed.port` (4939). Two are security-relevant: **`notificationCommand`**
+  `notificationsMutedDefault`, `notificationSound`, `reasonEffects`,
+  `feed.port` (4939), and `usage.accounts` (extra Claude config dirs for
+  the dashboard's usage gauges — see `usage/`). Two are security-relevant: **`notificationCommand`**
   (opt-in, default off — runs an arbitrary user command on every surfaced
   notification; env/quoting contract in `notify::command`) and
   **`resumeDefaultArgs`** (the flag floor replayed when resuming an agent

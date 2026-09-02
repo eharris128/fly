@@ -57,9 +57,10 @@ pub struct Backend {
     pub sweep: automations::SweepHandle,
     pub feed_state: Arc<feed::FeedState>,
     pub feed_server: Option<feed::FeedServer>,
-    /// The process-wide usage cache (fresh TTL + persisted 429 backoff) —
-    /// the dashboard command and the automations gate both go through it.
-    pub usage: Arc<usage::UsageCache>,
+    /// The per-account usage cache registry (fresh TTL + persisted 429
+    /// backoff per login) — the dashboard command fans out over it; the
+    /// automations gate holds its primary cache only (multi-account R6).
+    pub usage: Arc<usage::UsageCaches>,
 }
 
 impl Backend {
@@ -332,10 +333,8 @@ pub fn build_backend(seams: BackendSeams) -> Result<Backend, String> {
     }));
     // Usage-limit-deferral U4: the plan-usage gate (fail-open, KTD3), behind
     // the one usage cache whose backoff stamp persists under the data dir.
-    let usage_cache = Arc::new(usage::UsageCache::new(Some(
-        session::data_dir().join("usage-backoff.json"),
-    )));
-    let usage_gate = Arc::new(usage::gate::OauthUsageGate::new(Arc::clone(&usage_cache)));
+    let usage_cache = Arc::new(usage::UsageCaches::new(Some(session::data_dir())));
+    let usage_gate = Arc::new(usage::gate::OauthUsageGate::new(usage_cache.primary()));
     automations_mgr.set_usage_gate(Arc::new(move |now_ms: u64| usage_gate.defer_floor(now_ms)));
 
     // ---- the hook dispatch (the attention pipeline's step 4/5) --------------

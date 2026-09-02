@@ -12,10 +12,11 @@ import {
   usageLimitLabel,
   formatResetTime,
   formatClock,
+  usageStatusLine,
 } from "./home";
 import type { Tab, Workspace } from "./workspaces";
 import type { Node } from "./layout";
-import type { AttentionReason, PaneActivity } from "../ipc";
+import type { AccountUsage, AttentionReason, PaneActivity } from "../ipc";
 
 const leaf = (key: string): Node => ({ kind: "leaf", key });
 const split = (key: string, first: Node, second: Node): Node => ({
@@ -579,5 +580,53 @@ describe("formatResetTime", () => {
   it("formatClock is the same clock without the 'Resets' framing or zone", () => {
     expect(formatClock(Date.parse("2026-06-30T12:50:00Z"), now, tz)).toBe("7:50am");
     expect(formatClock(Date.parse("2026-07-03T13:00:00Z"), now, tz)).toBe("Jul 3, 8am");
+  });
+});
+
+describe("usageStatusLine", () => {
+  const tz = "America/Cancun";
+  const now = Date.parse("2026-06-30T12:00:00Z");
+  const base = { id: "dir-x", label: "Work", primary: false, configDir: "/h/.claude-work" };
+  const snap = (extra: Partial<NonNullable<AccountUsage["ok"]>>) => ({
+    limits: [],
+    plan: "team",
+    fetchedAtMs: now - 60_000,
+    stale: false,
+    backoffUntilMs: null,
+    ...extra,
+  });
+
+  it("reads 'refreshed' for live data", () => {
+    expect(usageStatusLine({ ...base, ok: snap({}) }, now, tz)).toEqual({
+      text: "Refreshed on open",
+      tone: "normal",
+    });
+  });
+
+  it("names the cache and the next try under a rate-limit backoff", () => {
+    const r = usageStatusLine(
+      { ...base, ok: snap({ stale: true, backoffUntilMs: Date.parse("2026-06-30T12:50:00Z") }) },
+      now,
+      tz,
+    );
+    expect(r).toEqual({
+      text: "Cached 6:59am · rate limited, next try 7:50am",
+      tone: "calm",
+    });
+  });
+
+  it("renders expired and not-a-login as calm notes, real failures as errors", () => {
+    const expired: AccountUsage = {
+      ...base,
+      err: { kind: "expired", message: "access token expired · start a Claude Code session with CLAUDE_CONFIG_DIR=/h/.claude-work to refresh" },
+    };
+    expect(usageStatusLine(expired, now, tz).tone).toBe("calm");
+    expect(usageStatusLine(expired, now, tz).text).toContain("CLAUDE_CONFIG_DIR=/h/.claude-work");
+    expect(usageStatusLine({ ...base, err: { kind: "notOauth", message: "not a claude.ai login" } }, now, tz).tone).toBe("calm");
+    expect(usageStatusLine({ ...base, err: { kind: "rateLimited", message: "rate limited — next try in 5m" } }, now, tz).tone).toBe("calm");
+    expect(usageStatusLine({ ...base, err: { kind: "other", message: "offline" } }, now, tz)).toEqual({
+      text: "offline",
+      tone: "error",
+    });
   });
 });

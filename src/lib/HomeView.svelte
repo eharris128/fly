@@ -7,19 +7,19 @@
     formatDuration,
     formatTaskCount,
     formatResetTime,
-    formatClock,
     usageLimitLabel,
+    usageStatusLine,
     agentJumpTarget,
     firstRaised,
     type HomeWorkspaceGroup,
   } from "./home";
   import type { AutomationRow, LastStatus } from "./automations";
-  import type { UsageSnapshot } from "../ipc";
+  import type { AccountUsage } from "../ipc";
 
   let {
     model,
     polledAt,
-    usage,
+    usageAccounts,
     usageError,
     usageNote,
     usageLoading,
@@ -41,10 +41,11 @@
     /** Wall-clock ms when `model`'s workingForMs values were measured, for the
      *  re-anchored local tick. */
     polledAt: number;
-    /** Live `/usage` gauges, fetched on dashboard open; null until the first
-     *  fetch resolves or after a failure (see `usageError`). */
-    usage: UsageSnapshot | null;
-    /** One-line reason the usage fetch failed (not signed in, offline, …). */
+    /** Live `/usage` gauges per configured login, primary first (multi-
+     *  account-usage-gauges U5); empty until the first fetch resolves or
+     *  after a whole-call failure (see `usageError`). */
+    usageAccounts: AccountUsage[];
+    /** One-line reason the whole usage call failed (the command rejected). */
     usageError: string | null;
     /** A calm one-liner when the fetch was deliberately skipped (a recovery
      *  reload) — rendered in place of the gauges, not as an error. */
@@ -390,7 +391,9 @@
     <header class="usage-head">
       <h2>Usage</h2>
       <div class="usage-actions">
-        {#if usage?.plan}<span class="plan">{usage.plan}</span>{/if}
+        {#if usageAccounts.length === 1 && usageAccounts[0].ok?.plan}
+          <span class="plan">{usageAccounts[0].ok.plan}</span>
+        {/if}
         <button
           type="button"
           class="refresh"
@@ -405,35 +408,47 @@
 
     {#if usageError}
       <p class="usage-msg error">{usageError}</p>
-    {:else if usage == null}
+    {:else if usageAccounts.length === 0}
       <p class="usage-msg">{usageLoading ? "Loading…" : (usageNote ?? "—")}</p>
-    {:else if usage.limits.length === 0}
-      <p class="usage-msg">No active plan limits.</p>
     {:else}
-      <ul class="limits">
-        {#each usage.limits as lim (lim.kind + (lim.scopeLabel ?? ""))}
-          {@const reset = formatResetTime(lim.resetsAt, now)}
-          {@const pct = Math.min(100, Math.max(0, lim.percent))}
-          <li class="limit" class:active={lim.isActive}>
-            <div class="limit-top">
-              <span class="limit-label">{usageLimitLabel(lim)}</span>
-              <span class="limit-pct">{Math.round(lim.percent)}%</span>
-            </div>
-            <div class="bar" role="progressbar" aria-valuenow={Math.round(pct)}>
-              <div class="bar-fill sev-{lim.severity ?? 'normal'}" style="width: {pct}%"></div>
-            </div>
-            {#if reset}<span class="limit-reset">{reset}</span>{/if}
-          </li>
-        {/each}
-      </ul>
-      <p class="usage-foot">
-        {#if usage.stale && usage.backoffUntilMs != null}
-          Cached {formatClock(usage.fetchedAtMs, polledAt)} · rate limited, next try
-          {formatClock(usage.backoffUntilMs, polledAt)} · from <code>/usage</code>
-        {:else}
-          Refreshed on open · from <code>/usage</code>
-        {/if}
-      </p>
+      <!-- One block per login, primary first (multi-account-usage-gauges
+           R2). A single primary keeps today's headerless look; with extras
+           each block carries its label + plan, and a failing account is a
+           block with a note, never a gap. -->
+      {#each usageAccounts as account (account.id)}
+        {@const status = usageStatusLine(account, now)}
+        <section class="account" class:multi={usageAccounts.length > 1} aria-label={account.label}>
+          {#if usageAccounts.length > 1}
+            <header class="account-head" title={account.configDir}>
+              <span class="account-label">{account.label}</span>
+              {#if account.ok?.plan}<span class="plan">{account.ok.plan}</span>{/if}
+            </header>
+          {/if}
+          {#if account.ok && account.ok.limits.length === 0}
+            <p class="usage-msg">No active plan limits.</p>
+          {:else if account.ok}
+            <ul class="limits">
+              {#each account.ok.limits as lim (lim.kind + (lim.scopeLabel ?? ""))}
+                {@const reset = formatResetTime(lim.resetsAt, now)}
+                {@const pct = Math.min(100, Math.max(0, lim.percent))}
+                <li class="limit" class:active={lim.isActive}>
+                  <div class="limit-top">
+                    <span class="limit-label">{usageLimitLabel(lim)}</span>
+                    <span class="limit-pct">{Math.round(lim.percent)}%</span>
+                  </div>
+                  <div class="bar" role="progressbar" aria-valuenow={Math.round(pct)}>
+                    <div class="bar-fill sev-{lim.severity ?? 'normal'}" style="width: {pct}%"></div>
+                  </div>
+                  {#if reset}<span class="limit-reset">{reset}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <p class="usage-foot" class:error={status.tone === "error"} class:calm={status.tone === "calm"}>
+            {status.text}{#if account.ok} · from <code>/usage</code>{/if}
+          </p>
+        </section>
+      {/each}
     {/if}
   </aside>
 </div>
@@ -597,6 +612,33 @@
     margin: 20px 0 0;
     font-size: 14px;
     color: #5d667f;
+    overflow-wrap: anywhere;
+  }
+  .usage-foot.calm {
+    color: #7b84a3;
+  }
+  .usage-foot.error {
+    color: #f0a8a8;
+  }
+  /* Multi-account blocks stack with a rule between; a lone primary keeps
+     the panel's single-block look (no header, no rule). */
+  .account.multi + .account.multi {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid #262d44;
+  }
+  .account-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .account-label {
+    font-size: 15px;
+    font-weight: 600;
+    color: #cdd3ea;
+    overflow-wrap: anywhere;
   }
   .usage-foot code {
     font-size: 14px;

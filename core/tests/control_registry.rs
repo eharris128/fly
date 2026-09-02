@@ -45,7 +45,7 @@ fn rig_with(shutdown: Option<Arc<dyn Fn() + Send + Sync>>) -> Rig {
         automations: None,
         alerts: None,
         feed: Some(Arc::new(fly_lib::feed::FeedState::new())),
-        usage: Arc::new(fly_lib::usage::UsageCache::new(None)),
+        usage: Arc::new(fly_lib::usage::UsageCaches::new(None)),
         hook_socket_path: tmp.path().join("hook.sock"),
         launch_mode: fly_lib::LaunchMode::Normal,
         events: Arc::new(move |name: &str, payload: serde_json::Value| {

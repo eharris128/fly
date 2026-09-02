@@ -14,7 +14,10 @@
 
 mod schema;
 
-pub use schema::{AutomationDefaults, Config, FeedConfig, ReasonEffectsConfig, Renderer, SubstrateKind};
+pub use schema::{
+    AutomationDefaults, Config, FeedConfig, ReasonEffectsConfig, Renderer, SubstrateKind,
+    UsageAccountConfig, UsageConfig,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;

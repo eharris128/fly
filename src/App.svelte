@@ -98,7 +98,7 @@
     panesStatus,
     ptyWrite,
     publishAgentFeed,
-    usageSnapshot,
+    usageSnapshots,
     saveResumeRecord,
     saveResumeSession,
     loadResumeRecords,
@@ -125,7 +125,7 @@
     registerAlertSink,
     type PaneId,
     type PaneActivity,
-    type UsageSnapshot,
+    type AccountUsage,
     type AttentionState,
     type AttentionReason,
     type AgentRunEvent,
@@ -309,9 +309,11 @@
   // Live `/usage` gauges for the dashboard's right-hand panel. Unlike the agent
   // poll, this is fetched once each time the dashboard opens (not on a timer):
   // it hits Claude Code's own `/api/oauth/usage`, so it stays well under any
-  // rate limit. `usageError` carries the one-line failure reason to display;
-  // `usageNote` a calm one (the fetch was skipped, not failed).
-  let usage = $state<UsageSnapshot | null>(null);
+  // rate limit. One row per configured login (multi-account-usage-gauges
+  // U5), primary first; `usageError` is a whole-call failure (the command
+  // itself rejected), `usageNote` a calm one (the fetch was skipped, not
+  // failed) — per-account failures ride inside their own row.
+  let usageAccounts = $state<AccountUsage[]>([]);
   let usageError = $state<string | null>(null);
   let usageNote = $state<string | null>(null);
   let usageLoading = $state(false);
@@ -1780,11 +1782,11 @@
     usageLoading = true;
     usageNote = null;
     try {
-      usage = await usageSnapshot({ fresh });
+      usageAccounts = await usageSnapshots({ fresh });
       usageError = null;
     } catch (e) {
       usageError = String(e);
-      usage = null;
+      usageAccounts = [];
     } finally {
       usageLoading = false;
     }
@@ -2651,7 +2653,7 @@
       <HomeView
         model={homeModel}
         polledAt={agentsPolledAt}
-        usage={usage}
+        usageAccounts={usageAccounts}
         usageError={usageError}
         usageNote={usageNote}
         usageLoading={usageLoading}

@@ -765,12 +765,44 @@ export interface UsageSnapshot {
 }
 
 /**
- * Fetch the live `/usage` gauges for the dashboard usage panel. `fresh` (the
+ * Why one account's gauges are unavailable (mirrors Rust `usage::UsageError`).
+ * `expired` and `notOauth` are calm, local verdicts (no request was sent):
+ * the on-disk token is past its expiry, or the dir holds no claude.ai login
+ * (API key / Bedrock / Vertex profile). `rateLimited` is an open 429 backoff
+ * with nothing cached; `other` is a real failure (offline, unparseable, …).
+ */
+export interface UsageError {
+  kind: "expired" | "notOauth" | "rateLimited" | "other";
+  message: string;
+}
+
+/**
+ * One login's row in the multi-account usage panel (mirrors Rust
+ * `usage::AccountUsage`, multi-account-usage-gauges KTD5): primary first, then
+ * each `config.usage.accounts` entry. Exactly one of `ok` / `err` is present —
+ * a failing account is a row with `err`, never a missing row.
+ */
+export interface AccountUsage {
+  id: string;
+  label: string;
+  primary: boolean;
+  /** The resolved config dir this row reads — the header tooltip. */
+  configDir: string;
+  ok?: UsageSnapshot;
+  err?: UsageError;
+}
+
+/**
+ * Fetch the live `/usage` gauges for every configured login. `fresh` (the
  * panel's ↻) narrows the cache's reuse window to a double-click's worth; it
  * never bypasses an open backoff.
  */
-export function usageSnapshot(opts: { fresh?: boolean } = {}): Promise<UsageSnapshot> {
-  return invoke<UsageSnapshot>("usage_snapshot", opts.fresh ? { fresh: true } : undefined);
+export async function usageSnapshots(opts: { fresh?: boolean } = {}): Promise<AccountUsage[]> {
+  const r = await invoke<{ accounts: AccountUsage[] }>(
+    "usage_snapshots",
+    opts.fresh ? { fresh: true } : undefined,
+  );
+  return r.accounts;
 }
 
 /**

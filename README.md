@@ -76,7 +76,19 @@ attention, so you can run a fleet and only look when there's something to do.
   [`docs/notes/2026-07-24-phone-drop-live-check.md`](docs/notes/2026-07-24-phone-drop-live-check.md)
   ("Operator setup").
 - **Agent dashboard**: a "home" view (`leader d`) of every agent's status
-  (waiting / working / idle / running), plus live plan-usage gauges.
+  (waiting / working / idle / running), plus live plan-usage gauges — for
+  more than one Claude login if you keep several: list extra config dirs
+  under `usage.accounts` in `config.json` and each gets its own labeled
+  block (read-only; agent launches stay on your primary login).
+
+  ```json
+  { "usage": { "accounts": [ { "label": "Work", "configDir": "~/.claude-work" } ] } }
+  ```
+
+  A second login is just a config dir Claude Code writes to, e.g. a wrapper
+  `CLAUDE_CONFIG_DIR=~/.claude-work claude "$@"`. Its gauges go live while
+  a session under that dir has run recently (Claude refreshes the token on
+  disk; fly never does) and say so otherwise.
 
 ## Session attribution
 

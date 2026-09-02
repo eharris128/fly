@@ -22,7 +22,7 @@
 
 import { leaves } from "./layout";
 import { attentionPriority, tabDisplayTitle, type Workspace } from "./workspaces";
-import type { AttentionReason, PaneActivity, UsageLimit } from "../ipc";
+import type { AccountUsage, AttentionReason, PaneActivity, UsageLimit } from "../ipc";
 
 export type AgentStatus = "working" | "waiting" | "idle" | "running";
 
@@ -393,4 +393,32 @@ export function formatClock(ms: number, nowMs: number, timeZone?: string): strin
       : `${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(at)}, `;
 
   return `${datePrefix}${time}`;
+}
+
+/**
+ * The one-line footer under an account's block in the usage panel
+ * (multi-account-usage-gauges U5): what the row's data *is* — live, cached
+ * under a rate limit, or absent for a stated reason — with a tone the view
+ * maps to styling. `calm` reads as a note (the expected states of a second
+ * login: token expired between sessions, not a claude.ai login); `error` is
+ * a real failure. Pure (`nowMs` + `timeZone` injected).
+ */
+export function usageStatusLine(
+  account: AccountUsage,
+  nowMs: number,
+  timeZone?: string,
+): { text: string; tone: "normal" | "calm" | "error" } {
+  if (account.err) {
+    const tone = account.err.kind === "other" ? "error" : "calm";
+    return { text: account.err.message, tone };
+  }
+  const ok = account.ok;
+  if (!ok) return { text: "—", tone: "calm" };
+  if (ok.stale && ok.backoffUntilMs != null) {
+    return {
+      text: `Cached ${formatClock(ok.fetchedAtMs, nowMs, timeZone)} · rate limited, next try ${formatClock(ok.backoffUntilMs, nowMs, timeZone)}`,
+      tone: "calm",
+    };
+  }
+  return { text: "Refreshed on open", tone: "normal" };
 }

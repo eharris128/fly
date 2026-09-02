@@ -296,6 +296,38 @@ pub struct Config {
     /// mode** — it is removed (with the pty path) once the substrate reaches
     /// parity; do not build on it.
     pub substrate: SubstrateKind,
+    /// Extra Claude logins whose `/usage` gauges the dashboard shows beside
+    /// the primary's (multi-account-usage-gauges plan, R1/KTD1). Read-only
+    /// credential *sources* — launches, pane env, and the automations gate
+    /// stay on the primary by construction (KTD2).
+    pub usage: UsageConfig,
+}
+
+/// Multi-account usage gauges (`docs/plans/2026-09-02-001-…`). The primary
+/// login is implicit (`CLAUDE_CONFIG_DIR` or `~/.claude`), always first,
+/// never listed here; an entry resolving to it is dropped, not duplicated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UsageConfig {
+    pub accounts: Vec<UsageAccountConfig>,
+}
+
+/// One extra login: a Claude **config dir** — the universal unit behind
+/// every way of keeping a second login (a `CLAUDE_CONFIG_DIR` wrapper or
+/// alias, a switched `$HOME` whose dir is `<home>/.claude`, a mounted one).
+/// fly reads only the two files Claude Code writes there
+/// (`.credentials.json`, `.claude.json`) and never writes (R5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UsageAccountConfig {
+    /// Header label; when absent, derived (org name, else the dir's
+    /// basename — `usage::accounts`, KTD6).
+    pub label: Option<String>,
+    /// The config dir. **Stored as the raw user string, unexpanded** — the
+    /// same rule as `feed.dropDir`: `set_config` round-trips the whole
+    /// `Config`, so a tilde expanded at deserialization would be persisted
+    /// as an absolute path. Expanded at use in `usage::accounts`.
+    pub config_dir: String,
 }
 
 /// KTD10 rollout switch. Lowercase on the wire to match sibling enums.
@@ -332,6 +364,7 @@ impl Default for Config {
             feed: FeedConfig::default(),
             terminal: "x-terminal-emulator".into(),
             substrate: SubstrateKind::default(),
+            usage: UsageConfig::default(),
         }
     }
 }

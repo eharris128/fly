@@ -33,12 +33,15 @@
 //! The impure edges (the HTTP fetch, the clock) are injected so every rule
 //! above is tested without the network or real time.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::accounts::{Account, AccountId};
+use super::wire::AccountUsage;
 use super::UsageSnapshot;
 
 /// Default reuse window for a good snapshot. Sixty seconds is far under the
@@ -63,6 +66,14 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 pub enum FetchError {
     /// HTTP 429, with the parsed `Retry-After` (seconds form only) if any.
     RateLimited { retry_after: Option<Duration> },
+    /// The on-disk access token is past `expiresAt` — decided locally, no
+    /// request sent (multi-account R4). Claude Code refreshes the file
+    /// while a session runs under that dir; fly never does (KTD4).
+    TokenExpired { expired_at_ms: u64 },
+    /// The dir holds no claude.ai login at all (API key / Bedrock / Vertex
+    /// profile, or no credentials file) — there are no plan gauges to
+    /// show, and that is not an error (multi-account R10).
+    NotOauth(String),
     /// Everything else, as the user-facing one-liner the panel renders.
     Other(String),
 }
@@ -73,8 +84,49 @@ impl std::fmt::Display for FetchError {
             FetchError::RateLimited { .. } => {
                 write!(f, "rate limited fetching usage — try again shortly")
             }
-            FetchError::Other(s) => f.write_str(s),
+            FetchError::TokenExpired { .. } => f.write_str("access token expired"),
+            FetchError::NotOauth(s) | FetchError::Other(s) => f.write_str(s),
         }
+    }
+}
+
+/// The failure a caller (the dashboard) gets: a kind the panel renders
+/// differently per case — calm for `expired`/`notOauth`, error styling for
+/// `other` — plus the one-line message.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageError {
+    pub kind: UsageErrorKind,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageErrorKind {
+    Expired,
+    NotOauth,
+    RateLimited,
+    Other,
+}
+
+impl UsageError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: UsageErrorKind::Other,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<UsageError> for String {
+    fn from(e: UsageError) -> Self {
+        e.message
     }
 }
 
@@ -144,7 +196,7 @@ struct Inner {
     /// and the data.
     good: Option<(Instant, u64, UsageSnapshot)>,
     /// Last non-429 failure, re-served inside [`ERROR_TTL`].
-    err: Option<(Instant, String)>,
+    err: Option<(Instant, UsageError)>,
     backoff: Backoff,
 }
 
@@ -197,7 +249,7 @@ impl UsageCache {
     /// the fetch on purpose — concurrent callers wait for and share the one
     /// in-flight result (a sweep-thread caller can therefore wait behind a
     /// dashboard fetch for up to its 30 s budget; it holds no other lock).
-    pub fn get(&self, timeout: Duration, max_age: Duration) -> Result<Served, String> {
+    pub fn get(&self, timeout: Duration, max_age: Duration) -> Result<Served, UsageError> {
         let mut g = self.inner.lock().unwrap();
         let now = (self.now_ms)();
 
@@ -245,9 +297,29 @@ impl UsageCache {
                 );
                 served_during_backoff(&g, now)
             }
+            Err(FetchError::TokenExpired { .. }) => {
+                // Local verdict, no request: re-served for ERROR_TTL so a
+                // mount burst doesn't re-read the file, short enough that a
+                // session starting under that dir is noticed promptly.
+                let e = UsageError {
+                    kind: UsageErrorKind::Expired,
+                    message: "access token expired".into(),
+                };
+                g.err = Some((Instant::now(), e.clone()));
+                Err(e)
+            }
+            Err(FetchError::NotOauth(msg)) => {
+                let e = UsageError {
+                    kind: UsageErrorKind::NotOauth,
+                    message: msg,
+                };
+                g.err = Some((Instant::now(), e.clone()));
+                Err(e)
+            }
             Err(FetchError::Other(msg)) => {
-                g.err = Some((Instant::now(), msg.clone()));
-                Err(msg)
+                let e = UsageError::other(msg);
+                g.err = Some((Instant::now(), e.clone()));
+                Err(e)
             }
         }
     }
@@ -263,7 +335,7 @@ impl UsageCache {
 
 /// Inside an open window: the last good snapshot marked stale, else the
 /// one-line refusal naming when the next try is allowed.
-fn served_during_backoff(g: &Inner, now: u64) -> Result<Served, String> {
+fn served_during_backoff(g: &Inner, now: u64) -> Result<Served, UsageError> {
     match &g.good {
         Some((_, fetched_at, snap)) => Ok(Served {
             snapshot: snap.clone(),
@@ -271,10 +343,135 @@ fn served_during_backoff(g: &Inner, now: u64) -> Result<Served, String> {
             stale: true,
             backoff_until_ms: Some(g.backoff.until_ms),
         }),
-        None => Err(format!(
-            "rate limited fetching usage — next try in {}",
-            human_duration(g.backoff.until_ms.saturating_sub(now))
-        )),
+        None => Err(UsageError {
+            kind: UsageErrorKind::RateLimited,
+            message: format!(
+                "rate limited fetching usage — next try in {}",
+                human_duration(g.backoff.until_ms.saturating_sub(now))
+            ),
+        }),
+    }
+}
+
+/// The per-account cache registry (multi-account-usage-gauges U3, KTD3):
+/// one [`UsageCache`] per [`Account`], created on first use and kept for
+/// the process, each with its own persisted backoff file — the primary's
+/// stays `usage-backoff.json` byte-for-byte, an extra's is
+/// `usage-backoff.<id>.json`. The primary cache is built eagerly and handed
+/// to the automations gate (R6): nothing identity-bearing ever sees an
+/// extra account.
+pub struct UsageCaches {
+    data_dir: Option<PathBuf>,
+    primary: Arc<UsageCache>,
+    extras: Mutex<HashMap<AccountId, Arc<UsageCache>>>,
+    /// Builds an extra account's fetcher — the real one closes over the
+    /// account's credentials path; tests inject scripts.
+    make_fetcher: Arc<dyn Fn(&Account) -> Fetcher + Send + Sync>,
+    now_ms: Clock,
+}
+
+impl UsageCaches {
+    /// The app's registry: real fetchers, real clock, backoff files under
+    /// `data_dir` (`None` = in-memory only).
+    pub fn new(data_dir: Option<PathBuf>) -> Self {
+        let make: Arc<dyn Fn(&Account) -> Fetcher + Send + Sync> = Arc::new(|a: &Account| {
+            let path = a.credentials_path();
+            Arc::new(move |timeout: Duration| {
+                super::block_on(super::fetch_snapshot_at(&path, timeout))
+            })
+        });
+        let primary = Arc::new(UsageCache::new(
+            data_dir.as_ref().map(|d| d.join("usage-backoff.json")),
+        ));
+        Self::with_parts(data_dir, primary, make, Arc::new(unix_ms))
+    }
+
+    pub fn with_parts(
+        data_dir: Option<PathBuf>,
+        primary: Arc<UsageCache>,
+        make_fetcher: Arc<dyn Fn(&Account) -> Fetcher + Send + Sync>,
+        now_ms: Clock,
+    ) -> Self {
+        Self {
+            data_dir,
+            primary,
+            extras: Mutex::new(HashMap::new()),
+            make_fetcher,
+            now_ms,
+        }
+    }
+
+    /// The primary login's cache — what the automations gate binds to.
+    pub fn primary(&self) -> Arc<UsageCache> {
+        Arc::clone(&self.primary)
+    }
+
+    fn cache_for(&self, account: &Account) -> Arc<UsageCache> {
+        if account.is_primary() {
+            return self.primary();
+        }
+        let mut extras = self.extras.lock().unwrap();
+        Arc::clone(extras.entry(account.id.clone()).or_insert_with(|| {
+            let path = self
+                .data_dir
+                .as_ref()
+                .map(|d| d.join(format!("usage-backoff.{}.json", account.id.0)));
+            Arc::new(UsageCache::with_parts(
+                path,
+                (self.make_fetcher)(account),
+                Arc::clone(&self.now_ms),
+            ))
+        }))
+    }
+
+    /// One dashboard open: every account fetched **concurrently** (KTD7 —
+    /// a dead account can't serialize the others behind its timeout), each
+    /// through its own cache. Order = `accounts` order (primary first, by
+    /// the resolver's contract). An expired token's message carries the
+    /// account's dir-based refresh hint (R9).
+    pub fn snapshots(
+        &self,
+        accounts: &[Account],
+        timeout: Duration,
+        max_age: Duration,
+    ) -> Vec<AccountUsage> {
+        let caches: Vec<Arc<UsageCache>> = accounts.iter().map(|a| self.cache_for(a)).collect();
+        let results: Vec<Result<Served, UsageError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = caches
+                .iter()
+                .map(|c| scope.spawn(move || c.get(timeout, max_age)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(UsageError::other("usage fetch panicked")))
+                })
+                .collect()
+        });
+        accounts
+            .iter()
+            .zip(results)
+            .map(|(a, r)| {
+                let (ok, err) = match r {
+                    Ok(s) => (Some(s), None),
+                    Err(mut e) => {
+                        if e.kind == UsageErrorKind::Expired {
+                            e.message = format!("{} · {}", e.message, a.refresh_hint());
+                        }
+                        (None, Some(e))
+                    }
+                };
+                AccountUsage {
+                    id: a.id.0.clone(),
+                    label: a.label.clone(),
+                    primary: a.is_primary(),
+                    config_dir: a.dir.display().to_string(),
+                    ok,
+                    err,
+                }
+            })
+            .collect()
     }
 }
 
@@ -294,7 +491,7 @@ fn store_backoff(path: &Path, b: &Backoff) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn unix_ms() -> u64 {
+pub(crate) fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
@@ -389,7 +586,8 @@ mod tests {
             vec![Err(FetchError::RateLimited { retry_after: None })],
         );
         let e = cache.get(Duration::from_secs(1), FRESH_TTL).unwrap_err();
-        assert!(e.starts_with("rate limited fetching usage — next try in 5m"), "{e}");
+        assert_eq!(e.kind, UsageErrorKind::RateLimited);
+        assert!(e.message.starts_with("rate limited fetching usage — next try in 5m"), "{e}");
         assert_eq!(cache.backoff_until_ms(), Some(NOW + 5 * 60 * 1000));
         // Inside the window nothing fetches, however hard the caller asks.
         for _ in 0..5 {
@@ -518,10 +716,102 @@ mod tests {
             None,
             vec![Err(FetchError::Other("offline".into())), Ok(snap("back"))],
         );
-        assert_eq!(cache.get(Duration::from_secs(1), FRESH_TTL).unwrap_err(), "offline");
-        assert_eq!(cache.get(Duration::from_secs(1), Duration::ZERO).unwrap_err(), "offline");
+        assert_eq!(cache.get(Duration::from_secs(1), FRESH_TTL).unwrap_err(), UsageError::other("offline"));
+        assert_eq!(cache.get(Duration::from_secs(1), Duration::ZERO).unwrap_err().message, "offline");
         assert_eq!(calls(&script), 1, "inside ERROR_TTL: re-served, not re-probed");
         assert_eq!(cache.backoff_until_ms(), None, "a plain failure opens no backoff");
+    }
+
+    #[test]
+    fn expired_and_not_oauth_are_calm_local_verdicts_without_backoff() {
+        let (cache, script, _) = harness(
+            None,
+            vec![
+                Err(FetchError::TokenExpired { expired_at_ms: NOW - 1 }),
+                Err(FetchError::NotOauth("no claude.ai login in /x".into())),
+            ],
+        );
+        let e = cache.get(Duration::from_secs(1), FRESH_TTL).unwrap_err();
+        assert_eq!(e.kind, UsageErrorKind::Expired);
+        assert_eq!(cache.get(Duration::from_secs(1), Duration::ZERO).unwrap_err().kind, UsageErrorKind::Expired);
+        assert_eq!(calls(&script), 1, "re-served inside ERROR_TTL");
+        assert_eq!(cache.backoff_until_ms(), None);
+        // A second cache for a non-login profile.
+        let (c2, _, _) = harness(None, vec![Err(FetchError::NotOauth("nope".into()))]);
+        let e = c2.get(Duration::from_secs(1), FRESH_TTL).unwrap_err();
+        assert_eq!(e.kind, UsageErrorKind::NotOauth);
+        assert_eq!(e.message, "nope");
+    }
+
+    fn account(id: &str, dir: &str) -> Account {
+        Account {
+            id: if id == "primary" { AccountId::primary() } else { AccountId(id.into()) },
+            label: id.into(),
+            dir: PathBuf::from(dir),
+        }
+    }
+
+    #[test]
+    fn the_registry_keeps_one_cache_per_account_with_its_own_backoff_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (primary, _, _) = harness(None, vec![Ok(snap("p")), Ok(snap("p2"))]);
+        let made = Arc::new(AtomicUsize::new(0));
+        let m = Arc::clone(&made);
+        let make: Arc<dyn Fn(&Account) -> Fetcher + Send + Sync> = Arc::new(move |a: &Account| {
+            m.fetch_add(1, Ordering::SeqCst);
+            let tag = a.label.clone();
+            if tag == "slow-429" {
+                Arc::new(|_t| Err(FetchError::RateLimited { retry_after: None }))
+            } else {
+                Arc::new(move |_t| Ok(snap(&tag)))
+            }
+        });
+        let reg = UsageCaches::with_parts(
+            Some(tmp.path().to_path_buf()),
+            Arc::new(primary),
+            make,
+            Arc::new(|| NOW),
+        );
+        let accounts = vec![
+            account("primary", "/h/.claude"),
+            account("dir-aaa", "/h/.claude-a"),
+            account("slow-429", "/h/.claude-b"),
+        ];
+        // Relabel the third so its fetcher script is the 429 one.
+        let mut accounts = accounts;
+        accounts[2].label = "slow-429".into();
+
+        let out = reg.snapshots(&accounts, Duration::from_secs(1), FRESH_TTL);
+        assert_eq!(out.len(), 3);
+        assert!(out[0].primary && out[0].ok.as_ref().unwrap().snapshot.plan.as_deref() == Some("p"));
+        assert_eq!(out[1].ok.as_ref().unwrap().snapshot.plan.as_deref(), Some("dir-aaa"));
+        assert_eq!(out[2].err.as_ref().unwrap().kind, UsageErrorKind::RateLimited, "one account's failure never hides the others");
+        assert_eq!(out[2].config_dir, "/h/.claude-b");
+        // Backoff landed in the extra's own file, not the primary's (KTD3).
+        assert!(tmp.path().join("usage-backoff.slow-429.json").exists());
+        assert!(!tmp.path().join("usage-backoff.json").exists());
+        // Caches are kept: a second round builds no new fetchers and the
+        // primary is served from its fresh TTL (still "p", not "p2").
+        let out = reg.snapshots(&accounts, Duration::from_secs(1), FRESH_TTL);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+        assert_eq!(out[0].ok.as_ref().unwrap().snapshot.plan.as_deref(), Some("p"));
+        // The gate's handle IS the primary cache (R6).
+        assert!(Arc::ptr_eq(&reg.primary(), &reg.cache_for(&accounts[0])));
+    }
+
+    #[test]
+    fn an_expired_token_message_carries_the_dir_based_hint() {
+        let (primary, _, _) = harness(None, vec![Err(FetchError::TokenExpired { expired_at_ms: 1 })]);
+        let make: Arc<dyn Fn(&Account) -> Fetcher + Send + Sync> =
+            Arc::new(|_a: &Account| Arc::new(|_t| Err(FetchError::TokenExpired { expired_at_ms: 1 })));
+        let reg = UsageCaches::with_parts(None, Arc::new(primary), make, Arc::new(|| NOW));
+        let out = reg.snapshots(&[account("dir-x", "/h/.claude-work")], Duration::from_secs(1), FRESH_TTL);
+        let e = out[0].err.as_ref().unwrap();
+        assert_eq!(e.kind, UsageErrorKind::Expired);
+        assert_eq!(
+            e.message,
+            "access token expired · start a Claude Code session with CLAUDE_CONFIG_DIR=/h/.claude-work to refresh"
+        );
     }
 
     #[test]
