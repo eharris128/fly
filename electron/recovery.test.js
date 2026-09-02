@@ -3,6 +3,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ReloadBudget,
+  backoffMs,
   canDeliver,
   closePlan,
   needsRecovery,
@@ -35,6 +36,37 @@ describe("ReloadBudget", () => {
     expect(b.note(1)).toBe(false);
     b.reset();
     expect(b.note(2)).toBe(true);
+  });
+});
+
+describe("ReloadBudget.recent", () => {
+  it("counts the attempts still inside the window", () => {
+    const b = new ReloadBudget({ max: 3, windowMs: 10_000 });
+    expect(b.recent(0)).toBe(0);
+    b.note(0);
+    b.note(1_000);
+    expect(b.recent(2_000)).toBe(2);
+    expect(b.recent(10_001)).toBe(1); // the first aged out
+    b.reset();
+    expect(b.recent(10_002)).toBe(0);
+  });
+});
+
+describe("backoffMs", () => {
+  it("is immediate for the first attempt, then doubles to a cap", () => {
+    expect(backoffMs(0)).toBe(0);
+    expect(backoffMs(1)).toBe(1_000);
+    expect(backoffMs(2)).toBe(2_000);
+    expect(backoffMs(3)).toBe(4_000);
+    expect(backoffMs(6)).toBe(30_000); // 32 s capped
+    expect(backoffMs(50)).toBe(30_000); // never overflows
+  });
+  it("tolerates garbage attempt counts", () => {
+    expect(backoffMs(-1)).toBe(0);
+    expect(backoffMs(undefined)).toBe(0);
+  });
+  it("honours custom base and cap", () => {
+    expect(backoffMs(2, { baseMs: 100, maxMs: 150 })).toBe(150);
   });
 });
 

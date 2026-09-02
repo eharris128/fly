@@ -28,9 +28,32 @@ class ReloadBudget {
     this.stamps.push(nowMs);
     return true;
   }
+  /** Attempts still inside the window at `nowMs` — the attempt index the
+   * next `note` would get, which `backoffMs` turns into a delay. */
+  recent(nowMs) {
+    this.stamps = this.stamps.filter((t) => nowMs - t < this.windowMs);
+    return this.stamps.length;
+  }
   reset() {
     this.stamps = [];
   }
+}
+
+/**
+ * How long to wait before the `attempt`-th (0-based) consecutive reload:
+ * the first is immediate (a lone crash recovers instantly), each later one
+ * doubles from `baseMs` up to `maxMs`. Born of the 2026-09-02 finding that
+ * the killer was `earlyoom`, not Chromium: every renderer Chromium spawns
+ * carries oom_score_adj 300, so under memory pressure a fresh renderer —
+ * frontend or crash page alike — was SIGTERMed within 100 ms of birth, the
+ * budget burned in one second, and the crash page re-spawned (and
+ * re-died) in a tight loop that flashed and ate the R key. Spacing the
+ * attempts gives the pressure a chance to pass and makes the budget mean
+ * "three tries over a minute", not "three tries in a second".
+ */
+function backoffMs(attempt, { baseMs = 1000, maxMs = 30_000 } = {}) {
+  if (!(attempt > 0)) return 0;
+  return Math.min(maxMs, baseMs * 2 ** (attempt - 1));
 }
 
 /**
@@ -82,6 +105,7 @@ function withRecoveredFragment(url, recovered) {
 
 module.exports = {
   ReloadBudget,
+  backoffMs,
   canDeliver,
   closePlan,
   needsRecovery,

@@ -32,8 +32,11 @@
         tmux substrate the sessions survive and the next launch re-adopts
         them). Relaunch from the launcher or with <code>fly</code>.</p>
       <p class="dim">The usual cause is memory pressure — check free memory
-        and swap before reloading. Details are in the shell log
-        (<code>journalctl --user</code> for a desktop launch).</p>
+        and swap before reloading. If the shell log says the renderer was
+        <em>killed</em> (signal 15/9) rather than crashed, an OOM daemon such
+        as <code>earlyoom</code> is the killer: it ranks Chromium renderers
+        first, and <code>journalctl -t earlyoom</code> names its victims.
+        Shell log: <code>journalctl --user</code> for a desktop launch.</p>
     </main>
   </body>
 </html>

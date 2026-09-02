@@ -13,6 +13,7 @@ const { encodeJson, encodePaneInput, FrameReader } = require('./protocol');
 const { shouldFlash } = require('./urgency');
 const {
   ReloadBudget,
+  backoffMs,
   canDeliver,
   closePlan,
   needsRecovery,
@@ -88,6 +89,8 @@ let rewireTimer = null; // single-flight guard: core-exit and socket-close can
 const renderer = { crashed: false, hung: false, loaded: false };
 const reloads = new ReloadBudget({ max: 3, windowMs: 60_000 });
 let onErrorPage = false; // crashed.html is up (budget exhausted)
+let recoveryTimer = null; // a spaced recovery load waiting to fire (single-flight)
+let crashPageDeaths = 0; // consecutive deaths of the crash page's own renderer
 let closePending = null; // {ackTimer} while a close waits on the renderer
 let allowClose = false; // the close flow's verdict: let the next `close` through
 let droppedLogged = false; // one "frames dropped" line per outage, not 2,119
@@ -128,11 +131,35 @@ function sendToRenderer(channel, ...args) {
 
 function forceClose() {
   allowClose = true;
+  cancelRecovery();
   if (closePending) {
     if (closePending.ackTimer) clearTimeout(closePending.ackTimer);
     closePending = null;
   }
   if (win && !win.isDestroyed()) win.destroy();
+}
+
+/** Run a recovery load after `delayMs`, unless one is already pending or
+ * the shell is quitting. The delay is the backoff (recovery.js `backoffMs`):
+ * under the 2026-09-02 earlyoom storm every immediate reload was killed at
+ * birth, so spacing is what lets an attempt outlive the pressure. */
+function scheduleRecovery(delayMs, label, load) {
+  if (quitting || recoveryTimer) return;
+  const fire = () => {
+    recoveryTimer = null;
+    if (quitting || allowClose || !win || win.isDestroyed()) return;
+    console.error(`[shell] ${label}`);
+    load().catch((err) => console.error(`[shell] ${label} failed: ${err}`));
+  };
+  if (delayMs > 0) console.error(`[shell] ${label} in ${delayMs / 1000}s`);
+  recoveryTimer = setTimeout(fire, delayMs);
+}
+
+function cancelRecovery() {
+  if (recoveryTimer) {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
 }
 
 function scheduleRewire(delayMs, label) {
@@ -355,16 +382,28 @@ app.whenReady().then(async () => {
       return;
     }
     if (!needsRecovery({ reason: details.reason, loading: wc.isLoading() })) return;
-    if (reloads.note(Date.now())) {
-      console.error('[shell] reloading the frontend (core and panes untouched)');
-      loadFrontend({ recovered: true }).catch((err) =>
-        console.error(`[shell] reload failed: ${err}`)
+    if (recoveryTimer) return; // a spaced attempt is already on its way
+    const now = Date.now();
+    if (onErrorPage) {
+      // The crash page's own renderer died (an OOM killer that targets every
+      // renderer, earlyoom 2026-09-02). Re-show it, but spaced — an
+      // immediate re-spawn just died again 100 ms later, flashing the
+      // window and eating the R keypress.
+      const delay = backoffMs(crashPageDeaths++);
+      scheduleRecovery(delay, 're-showing the crash page', () => win.loadFile('crashed.html'));
+      return;
+    }
+    const attempt = reloads.recent(now);
+    if (reloads.note(now)) {
+      scheduleRecovery(backoffMs(attempt), 'reloading the frontend (core and panes untouched)', () =>
+        loadFrontend({ recovered: true })
       );
     } else {
       console.error(
         `[shell] renderer died ${reloads.max}× within ${reloads.windowMs / 1000}s — showing the crash page`
       );
       onErrorPage = true;
+      crashPageDeaths = 0;
       win.loadFile('crashed.html').catch((err) =>
         console.error(`[shell] crash page failed: ${err}`)
       );
@@ -391,7 +430,9 @@ app.whenReady().then(async () => {
   wc.on('before-input-event', (_e, input) => {
     if (!onErrorPage || input.type !== 'keyDown') return;
     if ((input.key || '').toLowerCase() !== 'r') return;
+    cancelRecovery();
     onErrorPage = false;
+    crashPageDeaths = 0;
     reloads.reset();
     reloads.note(Date.now());
     console.error('[shell] manual reload from the crash page');
@@ -433,6 +474,7 @@ app.on('before-quit', (e) => {
   e.preventDefault();
   quitFlowDone = true;
   quitting = true;
+  cancelRecovery();
   if (rewireTimer) {
     clearTimeout(rewireTimer);
     rewireTimer = null;

@@ -85,10 +85,21 @@ Now:
   a leaf nobody owns
   spawns. This holds on **both** substrates (a naive reload would orphan
   every pty-backed agent behind a fresh shell).
-- **Bounded.** At most 3 reloads per 60 s (`ReloadBudget`); after that the
-  window shows `crashed.html` — press `R` to retry, or close the window to
-  quit with the ordered core shutdown (tmux sessions survive; the next launch
-  re-adopts them).
+- **Bounded and spaced.** At most 3 reloads per 60 s (`ReloadBudget`),
+  the first immediate and the rest backed off (`backoffMs`: 1 s, 2 s, …
+  capped at 30 s); after that the window shows `crashed.html` — press `R`
+  to retry, or close the window to quit with the ordered core shutdown
+  (tmux sessions survive; the next launch re-adopts them). If the crash
+  page's *own* renderer dies it is re-shown on the same backoff, never in
+  a tight loop. Why: 2026-09-02 showed the killer was usually `earlyoom`,
+  not Chromium — every renderer Chromium spawns carries `oom_score_adj`
+  300, so under memory pressure fly's renderer is the box's first victim
+  and a fresh one (frontend or crash page) was SIGTERMed within 100 ms of
+  birth; immediate reloads burned the budget in a second and the crash
+  page flashed on and off, eating the R key. The reason to look for in
+  the log is `reason=killed` (signal 15/9) rather than `oom`/`crashed`;
+  `journalctl -t earlyoom` names the victims, and `--avoid
+  '(^|/)fly-shell$'` in `/etc/default/earlyoom` spares fly.
 - **No frame flood.** Control-socket events and pane output go through one
   guarded `sendToRenderer` (frame crashed/destroyed ⇒ drop, one log line per
   outage) instead of 2,000+ "Render frame was disposed" throws.
