@@ -260,6 +260,12 @@ pub struct Config {
     /// New user-facing tabs/workspaces start `claude` instead of a bare shell.
     /// Off by default. Settings-menu toggle; restored panes are unaffected.
     pub new_tabs_start_claude: bool,
+    /// Linux: hide the native title bar and put the window buttons in the control
+    /// bar. Off by default. Settings-menu toggle; read by the shell at launch.
+    pub merge_titlebar: bool,
+    /// With `merge_titlebar`: draw traffic lights at the left instead of the
+    /// system-positioned buttons. Off by default.
+    pub traffic_light_buttons: bool,
     /// Start with global do-not-disturb on (R17). Per-workspace mute is runtime
     /// only in v1; this is the one mute startup default.
     pub notifications_muted_default: bool,
@@ -331,6 +337,8 @@ impl Default for Config {
             show_notifications_icon: true,
             launch_to_terminal: false,
             new_tabs_start_claude: false,
+            merge_titlebar: false,
+            traffic_light_buttons: false,
             notifications_muted_default: false,
             notification_sound: Some("message-new-instant".into()),
             notification_command: None,
@@ -455,6 +463,8 @@ mod tests {
         let cfg: Config = serde_json::from_str("{}").unwrap();
         assert!(!cfg.launch_to_terminal);
         assert!(!cfg.new_tabs_start_claude);
+        assert!(!cfg.merge_titlebar);
+        assert!(!cfg.traffic_light_buttons);
     }
 
     /// A config predating the feed block loads with the feed enabled on the

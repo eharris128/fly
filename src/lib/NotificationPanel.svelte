@@ -161,6 +161,8 @@
     align-items: flex-start;
     justify-content: flex-end;
     padding: 8px;
+    /* Clear system window buttons drawn over the top of the page (merged title bar). */
+    padding-top: calc(env(titlebar-area-height, 0px) + 8px);
     background: var(--color-overlay);
   }
   .panel {

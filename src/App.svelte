@@ -363,6 +363,9 @@
   // new tabs start a bare shell). Seeded from config in restore().
   let launchToTerminal = $state(false);
   let newTabsStartClaude = $state(false);
+  // Linux title bar (both off = native). The shell reads these at launch.
+  let mergeTitlebar = $state(false);
+  let trafficLightButtons = $state(false);
   // Global do-not-disturb. Seeded from the config default on restore; the
   // runtime toggle is the session's source of truth, mirrored to the backend.
   let muted = $state(false);
@@ -1287,6 +1290,22 @@
         launchToTerminal = !value;
         void frontendLog(`settings: persist ${key} failed: ${String(e)}`);
       }
+    } else if (key === "mergeTitlebar") {
+      mergeTitlebar = value;
+      try {
+        await setConfig({ mergeTitlebar: value });
+      } catch (e) {
+        mergeTitlebar = !value;
+        void frontendLog(`settings: persist ${key} failed: ${String(e)}`);
+      }
+    } else if (key === "trafficLightButtons") {
+      trafficLightButtons = value;
+      try {
+        await setConfig({ trafficLightButtons: value });
+      } catch (e) {
+        trafficLightButtons = !value;
+        void frontendLog(`settings: persist ${key} failed: ${String(e)}`);
+      }
     } else if (key === "newTabsStartClaude") {
       newTabsStartClaude = value;
       try {
@@ -1320,6 +1339,30 @@
         "New tabs and workspaces run `claude` instead of a bare shell. Restored panes are unchanged.",
       value: newTabsStartClaude,
     },
+    // macOS always merges the title bar, so these are Linux-only.
+    ...(shellInfo().platform === "linux"
+      ? [
+          {
+            key: "mergeTitlebar",
+            label: "Merge title bar",
+            description:
+              "Put the window buttons in the toolbar, where your system places them. Takes effect on next launch.",
+            value: mergeTitlebar,
+          },
+          // Only means something with the merged bar, so only shown with it.
+          ...(mergeTitlebar
+            ? [
+                {
+                  key: "trafficLightButtons",
+                  label: "Traffic-light buttons",
+                  description:
+                    "Use red, yellow and green buttons on the left. Takes effect on next launch.",
+                  value: trafficLightButtons,
+                },
+              ]
+            : []),
+        ]
+      : []),
   ]);
   // ---- notification panel + mute (U21) -------------------------------------
   // Replicate panel-open to the backend so KTD15's panel-open suppressor works.
@@ -2351,6 +2394,8 @@
     showNotificationsIcon = cfg.showNotificationsIcon;
     launchToTerminal = cfg.launchToTerminal;
     newTabsStartClaude = cfg.newTabsStartClaude;
+    mergeTitlebar = cfg.mergeTitlebar;
+    trafficLightButtons = cfg.trafficLightButtons;
     // Seed global mute from the config default; the backend seeds the same value
     // at startup, so they start in sync (the runtime toggle keeps them so).
     muted = cfg.notificationsMutedDefault;

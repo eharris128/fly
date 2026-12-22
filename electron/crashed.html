@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- The renderer-crash page: shown only after the auto-reload budget is
-     exhausted (electron/recovery.js ReloadBudget). Inert — no scripts, no
-     bridge use; main.js handles R via before-input-event. Loaded with the
+     exhausted (electron/recovery.js ReloadBudget). Inert apart from
+     titlebar-fallback.js; main.js handles R via before-input-event. Loaded with the
      same preload, so the window's close flow still gets its ack (and,
      carrying no app handler, closes immediately). -->
 <html lang="en">
@@ -35,5 +35,6 @@
         and swap before reloading. Details are in the shell log
         (<code>journalctl --user</code> for a desktop launch).</p>
     </main>
+    <script src="titlebar-fallback.js"></script>
   </body>
 </html>

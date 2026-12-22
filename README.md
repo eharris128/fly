@@ -77,6 +77,10 @@ attention, so you can run a fleet and only look when there's something to do.
   ("Operator setup").
 - **Agent dashboard**: a "home" view (`leader d`) of every agent's status
   (waiting / working / idle / running), plus live plan-usage gauges.
+- **Merged title bar (Linux)**: off by default. Settings → "Merge title bar"
+  moves the window buttons into the control bar, where your system places them;
+  "Traffic-light buttons" swaps them for red, yellow and green ones on the left.
+  Both apply on the next launch. macOS always merges the bar.
 
 ## Session attribution
 

@@ -11,6 +11,7 @@ const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
 const { encodeJson, encodePaneInput, FrameReader } = require('./protocol');
 const { shouldFlash } = require('./urgency');
+const { titlebarMode } = require('./titlebar');
 const {
   ReloadBudget,
   canDeliver,
@@ -86,6 +87,31 @@ if (!gotLock) {
       win.focus();
     }
   });
+}
+
+// ---- Linux title bar (opt-in) -----------------------------------------------
+// The mode is read from the core's config.json when the window is created, so a
+// change applies on the next launch.
+function readTitlebarMode() {
+  const base = process.env.XDG_CONFIG_HOME || path.join(app.getPath('home'), '.config');
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(base, FLAVOR, 'config.json'), 'utf8');
+  } catch {
+    // no config yet, or unreadable
+  }
+  return titlebarMode(process.platform, text);
+}
+
+// Matches --color-bg-subtle / --color-text-muted and the control bar's height
+// (less its bottom border).
+function titlebarColors() {
+  const dark = nativeTheme.shouldUseDarkColors;
+  return {
+    color: dark ? '#1c1c24' : '#efeff2',
+    symbolColor: dark ? '#a9a9b8' : '#5b5b6b',
+    height: 43,
+  };
 }
 
 // ---- core connection --------------------------------------------------------
@@ -276,6 +302,17 @@ ipcMain.handle('fly:invoke', (e, cmd, args) => {
   if (!fromShell(e)) throw new Error('unexpected sender');
   return invoke(cmd, args);
 });
+// The renderer-drawn traffic lights (Linux). `close` goes through win.close(),
+// so the busy-agents confirm still applies.
+ipcMain.on('fly:window-control', (e, action) => {
+  if (!fromShell(e) || !win || win.isDestroyed()) return;
+  if (action === 'close') win.close();
+  else if (action === 'minimize') win.minimize();
+  else if (action === 'toggle-maximize') {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  }
+});
 ipcMain.on('fly:pane-input', (e, paneId, bytes) => {
   if (!fromShell(e)) return;
   if (sock && !sock.destroyed) {
@@ -296,6 +333,7 @@ app.whenReady().then(async () => {
   // clamped to the display the cursor is on.
   const { workAreaSize } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const CHROME_MARGIN = 40; // title bar headroom; Wayland workArea can't see the panel
+  const titlebar = readTitlebarMode();
   win = new BrowserWindow({
     useContentSize: true,
     width: Math.min(1000, workAreaSize.width),
@@ -308,11 +346,17 @@ app.whenReady().then(async () => {
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 } }
       : {}),
+    // Linux, opt-in (`mergeTitlebar`): either Electron's own window buttons,
+    // placed where the system puts them, or traffic lights the renderer draws.
+    ...(titlebar === 'system'
+      ? { titleBarStyle: 'hidden', titleBarOverlay: titlebarColors() }
+      : {}),
+    ...(titlebar === 'lights' ? { frame: false } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       // Read back by the preload (`window.fly.flavor`): the renderer shows the
       // flavor in the control bar now that macOS has no title bar to carry it.
-      additionalArguments: [`--fly-flavor=${FLAVOR}`],
+      additionalArguments: [`--fly-flavor=${FLAVOR}`, `--fly-titlebar=${titlebar}`],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -327,6 +371,13 @@ app.whenReady().then(async () => {
     );
   } else {
     win.removeMenu();
+  }
+  if (titlebar === 'system') {
+    const recolor = () => {
+      if (!win.isDestroyed()) win.setTitleBarOverlay(titlebarColors());
+    };
+    nativeTheme.on('updated', recolor);
+    win.on('closed', () => nativeTheme.removeListener('updated', recolor));
   }
   win.on('page-title-updated', (e) => e.preventDefault());
   win.on('focus', () => win.flashFrame(false)); // urgency cleared once the user looks (KTD4)
