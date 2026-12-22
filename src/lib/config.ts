@@ -74,6 +74,10 @@ export interface Config {
   launchToTerminal: boolean;
   /** New tabs/workspaces start `claude` instead of a bare shell (default off). */
   newTabsStartClaude: boolean;
+  /** Linux: window buttons live in the control bar, no native title bar (default off). */
+  mergeTitlebar: boolean;
+  /** With mergeTitlebar: traffic lights at the left (default off). */
+  trafficLightButtons: boolean;
   /** Start with global do-not-disturb on (R17). */
   notificationsMutedDefault: boolean;
   /** Sound-theme name for surfaced notifications, or null for silent (R23). */

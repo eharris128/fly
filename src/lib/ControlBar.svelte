@@ -14,6 +14,8 @@
   import PanelLeftOpen from "@lucide/svelte/icons/panel-left-open";
   import PanelLeftClose from "@lucide/svelte/icons/panel-left-close";
   import { useIconDefaults } from "./icons";
+  import { shellInfo } from "./transport";
+  import WindowControls from "./WindowControls.svelte";
 
   useIconDefaults(16);
   interface Props {
@@ -24,7 +26,7 @@
     unreadTotal: number;
     showNotificationsIcon: boolean;
     /** App flavor from the shell (`fly` packaged, `fly-el` dev loop). Shown as a tag
-     * when it is not the packaged one: macOS has no title bar to carry it. */
+     * when it is not the packaged one: there is no title bar to carry it. */
     flavor?: string;
     /** False while an overlay is open: a drag region swallows clicks even under a
      * covering element, so the bar must not be draggable beneath a backdrop. */
@@ -64,6 +66,7 @@
 </script>
 
 <div class="controlbar" class:drag={dragEnabled}>
+  {#if shellInfo().titlebar === "lights"}<WindowControls />{/if}
   <div class="left">
     <button
       class="iconbtn"
@@ -123,6 +126,11 @@
     line-height: 1;
     color: var(--color-text);
     padding-left: var(--size-traffic-lights);
+  }
+  /* Electron's window buttons sit on whichever side the system puts them. */
+  :global(:root.titlebar-wco) .controlbar {
+    padding-left: env(titlebar-area-x, 0px);
+    padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%));
   }
   /* With the native title bar hidden this strip is the window's drag handle. */
   .controlbar.drag {

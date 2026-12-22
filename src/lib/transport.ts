@@ -20,6 +20,8 @@ interface FlyBridge {
   invoke(cmd: string, args?: unknown): Promise<unknown>;
   onEvent(cb: (event: string, payload: unknown) => void): () => void;
   onPaneOutput(cb: (paneId: number, bytes: Uint8Array) => void): () => void;
+  titlebar?: string;
+  windowControl(action: string): void;
   paneInput(paneId: number, bytes: Uint8Array): void;
   onCloseRequested(cb: () => void): () => void;
   closeNow(): void;
@@ -50,9 +52,20 @@ function bridge(): FlyBridge {
 /** Where the shell runs and which app flavor it is (`fly` when packaged,
  * `fly-el` for the dev loop). Safe without the bridge (a unit test, a bare
  * browser tab): reports a non-mac, packaged shell. */
-export function shellInfo(): { platform: string; flavor: string } {
+export function shellInfo(): { platform: string; flavor: string; titlebar: string } {
   const b = typeof window !== "undefined" ? window.fly : undefined;
-  return { platform: b?.platform ?? "", flavor: b?.flavor ?? "fly" };
+  return {
+    platform: b?.platform ?? "",
+    flavor: b?.flavor ?? "fly",
+    titlebar: b?.titlebar ?? "native",
+  };
+}
+
+export type WindowAction = "close" | "minimize" | "toggle-maximize";
+
+/** Drive the shell window from renderer-drawn controls (Linux). */
+export function windowControl(action: WindowAction): void {
+  bridge().windowControl(action);
 }
 
 // ---- invoke -----------------------------------------------------------------

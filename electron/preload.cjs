@@ -20,10 +20,16 @@ ipcRenderer.on('fly:close-request', () => {
 
 const flavorArg = process.argv.find((a) => a.startsWith('--fly-flavor='));
 
+const titlebarArg = process.argv.find((a) => a.startsWith('--fly-titlebar='));
+
 contextBridge.exposeInMainWorld('fly', {
   /** The shell's platform and app flavor — the one source the renderer styles from. */
   platform: process.platform,
   flavor: flavorArg ? flavorArg.slice('--fly-flavor='.length) : 'fly',
+  /** Linux title bar mode: 'native' | 'system' | 'lights'. */
+  titlebar: titlebarArg ? titlebarArg.slice('--fly-titlebar='.length) : 'native',
+  /** The Linux traffic lights: 'close' | 'minimize' | 'toggle-maximize'. */
+  windowControl: (action) => ipcRenderer.send('fly:window-control', action),
   /** invoke(cmd, args) — the KTD1 command surface: the names/shapes `control/registry.rs` pins. */
   invoke: (cmd, args) => ipcRenderer.invoke('fly:invoke', cmd, args),
   /** Subscribe to backend events (`pane://…`, `automation://…`, …). */

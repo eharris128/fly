@@ -25,6 +25,8 @@
       "protocol.js",
       "recovery.js",
       "urgency.js",
+      "titlebar.js",
+      "titlebar-fallback.js",
       "crashed.html",
       "frontend/**"
     ],

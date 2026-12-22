@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- Dev-only fallback page: shown when the shell is launched unpackaged with
-     no FLY_SHELL_URL and no built ../dist/. Inert — no scripts, no bridge use.
+     no FLY_SHELL_URL and no built ../dist/. Inert apart from titlebar-fallback.js.
      Loaded with the same preload, so the window's close flow still gets its
      ack (and, carrying no app handler, closes immediately). Never reached in
      the packaged app, which always has frontend/index.html. -->
@@ -28,5 +28,6 @@
       <p>• build the frontend once: <code>pnpm build</code> (the shell loads <code>../dist/index.html</code>).</p>
       <p class="dim">The packaged app never shows this page.</p>
     </main>
+    <script src="titlebar-fallback.js"></script>
   </body>
 </html>

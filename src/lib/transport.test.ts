@@ -61,13 +61,13 @@ describe("shellInfo", () => {
       fly: { ...bridge, platform: "darwin", flavor: "fly-el" },
     };
     const t = await loadTransport();
-    expect(t.shellInfo()).toEqual({ platform: "darwin", flavor: "fly-el" });
+    expect(t.shellInfo()).toEqual({ platform: "darwin", flavor: "fly-el", titlebar: "native" });
   });
 
   it("degrades to a non-mac packaged shell without the bridge", async () => {
     delete (globalThis as Record<string, unknown>).window;
     const t = await loadTransport();
-    expect(t.shellInfo()).toEqual({ platform: "", flavor: "fly" });
+    expect(t.shellInfo()).toEqual({ platform: "", flavor: "fly", titlebar: "native" });
   });
 });
 

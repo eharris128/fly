@@ -107,6 +107,12 @@
   --size-titlebar: 0px;
   /* fly: width the macOS traffic lights occupy at the left of the control bar. */
   --size-traffic-lights: 0px;
+  /* fly: the Linux traffic lights. */
+  --color-window-close: #ff5f57;
+  --color-window-minimize: #febc2e;
+  --color-window-maximize: #28c840;
+  --color-window-inactive: light-dark(#cfcfd6, #5a5f66);
+  --color-window-glyph: rgb(0 0 0 / 0.6);
 
   /* Motion */
   --duration-fast: 120ms;
@@ -196,7 +202,7 @@
   --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
 }
 
-/* macOS draws the traffic lights over the content, so each column starts below them. */
+/* The traffic lights sit over the content (macOS native, Linux drawn by WindowControls). */
 :root.titlebar-overlay {
   --size-titlebar: 38px;
   --size-traffic-lights: 80px;
